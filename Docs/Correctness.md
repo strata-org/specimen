@@ -182,7 +182,7 @@ derivation that does not need it pays nothing.
 
 A law that is asked for and not proved fails the derivation, unless `specimen.warnUnprovedLaws` makes it a
 warning; `EmitSoundUnprovedTest` and `EmitCompleteUnprovedTest` pin both (and the completeness one, `specimen.admitFailedParts`). The tests are in `SpecimenTest/Correctness/*Test.lean` (one feature each: `EmitSoundTest`, `CompleteOfTest*`,
-`CheckSearchTest`, `SearchPolyTest`, `SizeSplitTest`, …) and `SpecimenTest/Correctness/Suite`
+`CheckSearchTest`, `SearchPolyTest`, `FloorCompleteTest`, …) and `SpecimenTest/Correctness/Suite`
 (relations derived in several modes with every law proved and audited: search trees, permutations,
 STLC, regular expressions, a key-value store, polymorphic relations, …), all built by the test
 library (`lake test`).

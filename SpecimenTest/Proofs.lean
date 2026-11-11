@@ -8,6 +8,7 @@
 import Specimen.Correctness
 import SpecimenTest.Correctness.DerivedCheckerSoundness
 import SpecimenTest.Correctness.WorkerScopeTest
+import SpecimenTest.Correctness.WalkBoundsTest
 import Specimen.Correctness.GenInterpSPMF
 import Specimen.Correctness.LeafSPMF
 import Specimen.Correctness.EvGenSPMF
@@ -43,10 +44,16 @@ import SpecimenTest.Correctness.CheckSoundTest
 import SpecimenTest.Correctness.CompleteOfTest
 import SpecimenTest.Correctness.CompleteOfTest2
 import SpecimenTest.Correctness.CompleteOfTest4
-import SpecimenTest.Correctness.EmitCompleteUnprovedTest
 import SpecimenTest.Correctness.EmitSoundTest
-import SpecimenTest.Correctness.EmitSoundUnprovedTest
+import SpecimenTest.Correctness.EmitCompleteUnprovedTest
 import SpecimenTest.Correctness.DeferSound.ReplayAgain
+import SpecimenTest.Correctness.EmitSoundUnprovedTest
+import Specimen.Correctness.FloorCompleteTest
+import Specimen.Correctness.FloorMergeTest
+import Specimen.Correctness.FloorOfMutualTest
+import Specimen.Correctness.FloorOfTest
+import Specimen.Correctness.FloorProofs
+import Specimen.Correctness.FloorTest
 import SpecimenTest.Correctness.SearchFindsTest
 import SpecimenTest.Correctness.SearchPolyTest
 import SpecimenTest.Correctness.SizeSplitTest
