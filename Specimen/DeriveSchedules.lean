@@ -1496,8 +1496,16 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
         if depKey != key then
           let m ← memo.get
           unless m.contains depKey do deriveDep depKey
-    -- Score
+    -- Score. A schedule that produces through a mode that failed to derive is unusable; a failed
+    -- check is not, since the deriver falls back to its concrete instance.
     let memoState ← memo.get
+    let usesFailed := deps.any fun dep =>
+      dep.kind == DepKind.relation &&
+        match memoState[({ inductiveName := dep.inductiveName, outputIndices := dep.outputIndices,
+                           deriveSort := dep.deriveSort } : SpecKey)]? with
+        | some (.failed _) => true
+        | _ => false
+    if usesFailed then return bundle.worstScore
     let score ← match bundle.wholeScheduleScorer with
       | some wss => wss key memoState inputVarSet schedSteps
       | none =>
