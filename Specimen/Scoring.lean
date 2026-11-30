@@ -1,4 +1,6 @@
 import Specimen.Schedules
+import Specimen.Debug
+import Specimen.ModeProperty
 import Lean
 
 /-!
@@ -1538,6 +1540,10 @@ def max (a b : CallLocality) : CallLocality := if a.toNat ≥ b.toNat then a els
 end CallLocality
 
 structure BudgetAwareScore where
+  /-- `1` if some step admits no finite search: an unconstrained draw, or a search or check of an
+      unbounded mode. Only set under `specimen.emitTotal` (see `unboundedSteps`). Ranked first, so
+      a mode gets a total worker whenever some schedule allows one. -/
+  unbounded      : Nat := 0
   density        : Density := .Total
   /-- Steps that invent a value for a later check to confirm instead of deriving it. In a
       checker or enumerator an unconstrained (`Total`) producer is such a generate-and-test,
@@ -1564,6 +1570,8 @@ instance : Ord BudgetAwareScore where
     -- `selectivity` outranks `density`: it fires only when a variable some relation
     -- ground-pins is produced from a looser source, and there the pinning producer is
     -- also the more terminating one, so density's reward for free production misleads.
+    -- `unbounded` outranks both: it decides whether a total worker exists at all.
+    (compare a.unbounded b.unbounded).then <|
     match compare a.selectivity b.selectivity with
     | .eq => match compare a.density.toNat b.density.toNat with
       | .eq => match compare a.fabrication b.fabrication with
@@ -1581,7 +1589,8 @@ instance : LT BudgetAwareScore := ltOfOrd
 instance : Scorable BudgetAwareScore where
   empty := {}
   combine a b :=
-    { density := Density.max a.density b.density
+    { unbounded := max a.unbounded b.unbounded
+      density := Density.max a.density b.density
       fabrication := a.fabrication + b.fabrication
       selectivity := a.selectivity + b.selectivity
       locality := CallLocality.max a.locality b.locality
@@ -1590,7 +1599,7 @@ instance : Scorable BudgetAwareScore where
   isBetter a b := a < b
   bestOf scores := scores.foldl (fun acc s => if s < acc then s else acc) (scores.headD {})
   uncoveredPenalty := { density := .Partial, varDeps := 0 }
-  worst := { density := .Checking, fabrication := 100, selectivity := 100, locality := .SameIndExt, varDeps := 1000, inputCheckDeps := 100 }
+  worst := { unbounded := 1, density := .Checking, fabrication := 100, selectivity := 100, locality := .SameIndExt, varDeps := 1000, inputCheckDeps := 100 }
   badness s :=
     -- A weighted blend feeding the emitted weight buckets and widget colours; `Ord` above
     -- is what the search orders by. This approximates that order without refining it:
@@ -1613,7 +1622,37 @@ private def classifyLocality (key : SpecKey) (src : Source) : CallLocality :=
     if indName == key.inductiveName then .SameIndExt
     else .External
 
+/-- Whether the dependency `depKey`, called at `args`, is unbounded, by the finiteness the deriver
+    stored on its memo entry (`Specimen.finiteness`). A mode not derived yet counts as finite, so
+    the score stays a lower bound. -/
+def unboundedDep (memo : Std.HashMap SpecKey MemoEntry) (depKey : SpecKey)
+    (args : List ConstructorExpr) : MetaM Bool := do
+  return !(← Specimen.siteFinite (Specimen.finiteness.read memo) depKey args)
+
+/-- A step's contribution to `BudgetAwareScore.unbounded`. Nonzero only under `specimen.emitTotal`,
+    for checkers and enumerators. -/
+def unboundedSteps (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry)
+    (step : ScheduleStep) : MetaM Nat := do
+  unless (key.deriveSort == .Checker || key.deriveSort == .Enumerator) &&
+      Lean.Option.get (← getOptions) specimen.emitTotal do return 0
+  match step with
+  | .Unconstrained .. => pure 1
+  | .SuchThat outputs (.NonRec (indName, args)) _ =>
+    let outputIdxs := outputs.filterMap fun (n, _) =>
+      args.findIdx? fun a => match a with | .Unknown v => v == n | _ => false
+    let depKey : SpecKey := { inductiveName := indName, outputIndices := outputIdxs, deriveSort := .Enumerator }
+    pure (if (← unboundedDep memo depKey args) then 1 else 0)
+  | .Check (.NonRec (indName, args)) _ =>
+    let depKey : SpecKey := { inductiveName := indName, outputIndices := [], deriveSort := .Checker }
+    pure (if (← unboundedDep memo depKey args) then 1 else 0)
+  | _ => pure 0
+
 def budgetAwareStepScorer : StepScorer BudgetAwareScore := fun key memo inputVars step => do
+  let s ← budgetAwareStepScorer₀ key memo inputVars step
+  let unbounded ← unboundedSteps key memo step
+  return { s with unbounded }
+
+where budgetAwareStepScorer₀ : StepScorer BudgetAwareScore := fun key memo inputVars step => do
   -- Checkers/enumerators verify a (mostly) fixed proposition, so any value they
   -- produce via an unconstrained/`Total` producer is fabricated and must be
   -- confirmed downstream — a generate-and-test. Flag those as `fabrication`.
@@ -1661,7 +1700,9 @@ def budgetAwareStepScorer : StepScorer BudgetAwareScore := fun key memo inputVar
       | .NonRec (indName, _) =>
         let enumKey : SpecKey := { inductiveName := indName, outputIndices := outputIdxs, deriveSort := .Enumerator }
         match memo[enumKey]? with
-        | some (.done s) => (Score.unwrap BudgetAwareScore s.score).fabrication
+        -- Fabricated if the producer invents the value it is asked for. Another mode of the same
+        -- relation counts as recursion, like `.Rec`.
+        | some (.done s) => if s.inventsOutput && indName != key.inductiveName then 1 else 0
         | _ => 0
     let fabrication := if isChecker then producingFab else 0
     return { density := depDensity, fabrication := fabrication, locality := classifyLocality key src, varDeps := varDeps }
@@ -1675,7 +1716,11 @@ def budgetAwareLeafAggregator : LeafAggregator BudgetAwareScore := fun ctors =>
   | _ => Scorable.bestOf (ctors.map Prod.snd)
 
 def budgetAwareInductiveAggregator : InductiveAggregator BudgetAwareScore := fun leafScores =>
-  leafScores.foldl Scorable.combine Scorable.empty
+  let s := leafScores.foldl Scorable.combine Scorable.empty
+  -- Take the worst leaf's `fabrication`, as for `density`, rather than the sum: callers only need
+  -- to know whether producing from the mode is generate-and-test, and a sum over a large mode's
+  -- rules would outweigh a producer that fabricates the very value asked for.
+  { s with fabrication := leafScores.foldl (fun m l => max m l.fabrication) 0 }
 
 /-- Cache of finite-pinned argument positions per relation, keyed by name only. Process-wide
     and not invalidated on environment change, so editing a relation's constructors within
