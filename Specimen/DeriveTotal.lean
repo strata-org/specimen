@@ -1471,15 +1471,20 @@ def modeName (key : SpecKey) : MessageData := m!"{key.inductiveName}{key.outputI
 def sortName (enum : Bool) : String := if enum then "enumerator" else "checker"
 
 /-- The component's checkers and enumerators that may get total workers, with their rules and
-    binders. -/
+    binders. Under `specimen.preferTotal` a generator's mode is read as an enumerator's: the same
+    program, whose `TotalFor` callers draw from. -/
 def collectMembers (comp : Array (SpecKey × Name × InductiveSchedule))
     (siblings : List (Name × List Nat × Name × DeriveSort)) : CommandElabM (Array Member) := do
   let env ← getEnv
   let ns ← getCurrNamespace
   let mut ms : Array Member := #[]
   for (key, w, indSched) in comp do
-    let enum := key.deriveSort == .Enumerator
+    let gen := key.deriveSort == .Generator && specimen.preferTotal.get (← getOptions)
+    let enum := key.deriveSort == .Enumerator || gen
     if !(enum || key.deriveSort == .Checker) || indSched.alreadyExists then continue
+    -- a mode that already has a total producer, from its enumerator say
+    if gen then
+      if ← liftTermElabM (Specimen.hasTotalInstance { key with deriveSort := .Enumerator }) then continue
     -- derived already, on demand for an earlier component
     if env.contains (ns ++ lawName w enum) || env.contains (lawName w enum) then continue
     -- a relation that is a definition (`LT.lt`) is derived through what it unfolds to
