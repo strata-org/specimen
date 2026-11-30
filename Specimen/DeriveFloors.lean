@@ -2,6 +2,7 @@ import Specimen.MExp
 import Specimen.Schedules
 import Specimen.Debug
 import Specimen.ModeProperty
+import Specimen.FloorCert
 
 /-!
 # Deriving a relation's floors
@@ -86,6 +87,20 @@ def readLeads (guards : Bool) (inputs : List Name) (steps : List ScheduleStep) (
     | _ => break
   return (ls, bound, smaller)
 
+/-- The term a pattern matches. -/
+partial def patToCE : Pattern → ConstructorExpr
+  | .UnknownPattern u => .Unknown u
+  | .CtorPattern c ps => .Ctor c (ps.map patToCE)
+  | .LitPattern l => .Lit l
+
+/-- `e` with the variable `x` replaced by `t`. -/
+partial def substCE (x : Name) (t : ConstructorExpr) : ConstructorExpr → ConstructorExpr
+  | .Unknown u => if u == x then t else .Unknown u
+  | .Ctor c as => .Ctor c (as.map (substCE x t))
+  | .FuncApp f as => .FuncApp f (as.map (substCE x t))
+  | .TyCtor f as => .TyCtor f (as.map (substCE x t))
+  | e => e
+
 /-- The recursive calls of a rule: their arguments, at the floor's inputs. -/
 def recCalls (steps : List ScheduleStep) : List (List ConstructorExpr) :=
   steps.filterMap fun
@@ -146,10 +161,34 @@ private def ceTerm (a : ConstructorExpr) : TermElabM (TSyntax `term) := do
   let (stx, _) ← (mexpToTSyntax (constructorExprToMExp .allExplicit a) .Generator).run #[]
   return stx
 
-/-- The floor's definition, refined (`refined`: guards and relevance) or plain. -/
+/-- A rule left out of the floor, for its certificate: its conclusion's arguments at the floor's
+    inputs, its own cost, and its recursive calls' arguments. -/
+private structure LeftOut where
+  concl : List ConstructorExpr
+  cost : Nat
+  calls : List (List ConstructorExpr)
+
+/-- The theorem `floor_cert` proves for a rule left out: at the rule's conclusion the floor is at most
+    its cost plus the floor at each of its calls. Elaborated synchronously, so that a certificate that
+    fails to prove fails the candidate as soon as it is elaborated. -/
+private def certCmd (floorId certId : Ident) (r : LeftOut) : TermElabM (TSyntax `command) := do
+  let lhs ← r.concl.toArray.mapM ceTerm
+  let mut rhs : TSyntax `term ← `($(Syntax.mkNumLit (toString r.cost)))
+  for args in r.calls do
+    let as ← args.toArray.mapM ceTerm
+    rhs ← `($rhs + $floorId $as*)
+  let vs := ((r.concl ++ r.calls.flatten).flatMap ctorExprVars).eraseDups.toArray.map mkIdent
+  `(command| set_option Elab.async false in
+    theorem $certId:ident : ∀ {$vs*}, $floorId $lhs* ≤ $rhs := by
+      intros; floor_cert $floorId:ident)
+
+/-- The floor's definition, refined (`refined`: guards and relevance) or plain. With `certified`, a
+    rule with a recursive call on inputs that are not smaller is left out, and a `floor_cert`
+    certificate for its bound is emitted after the definition. -/
 def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
     (allBinders : Array (TSyntax `Lean.Parser.Term.bracketedBinder)) (refined : Bool)
-    (wf : Bool := false) (siblings : List SpecKey := []) : TermElabM (Array (TSyntax `command)) := do
+    (wf : Bool := false) (siblings : List SpecKey := []) (certified : Bool := false) :
+    TermElabM (Array (TSyntax `command)) := do
   let key := indSched.key
   let floorId := mkIdent (w ++ `floor)
   let env ← getEnv
@@ -159,18 +198,31 @@ def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
   let rel := (if refined then relevantInputs inputs rules known else List.range inputs.length).mergeSort
   let binders := rel.toArray.filterMap fun j => allBinders[j]?
   let mut costs : Array (TSyntax `term) := #[]
+  let mut leftOut : Array LeftOut := #[]
   for steps in rules do
     let (ls, bound, smaller) := readLeads refined inputs steps known
     let sized := countSizeConsumingCalls key.inductiveName steps
+    let callOk (args : List ConstructorExpr) : Bool :=
+      let relArgs := rel.filterMap fun j => args[j]?
+      relArgs.all (fun a => (ctorExprVars a).all bound.contains) &&
+        relArgs.any (fun a => (ctorExprVars a).any smaller.contains)
+    -- Only a rule whose leads are all matches can be left out: its conclusion is then a term in
+    -- what those matches bind.
+    if certified && (recCalls steps).any (!callOk ·) && ls.all (fun | .mtch .. => true | _ => false) then
+      let mut concl : List ConstructorExpr := rel.map fun j => .Unknown (inputs.getD j `x)
+      let mut calls := (recCalls steps).map fun args => rel.map fun j => args.getD j (.Unknown inputs[j]!)
+      for l in ls do
+        if let .mtch _ x p := l then
+          concl := concl.map (substCE x (patToCE p))
+          calls := calls.map (·.map (substCE x (patToCE p)))
+      leftOut := leftOut.push { concl, cost := if sized > 0 then 1 else 0, calls }
+      continue
     let mut cost : TSyntax `term ← if sized > 0 then `(1) else `(0)
     for args in recCalls steps do
       -- Only a call on smaller inputs counts: its relevant arguments bound by the rule's inputs, one
       -- of them inside a pattern. The floor is then a recursion on the inputs, and a call at the
       -- inputs the rule was called at (a successor rule) counts `0`, which keeps it a lower bound.
-      let relArgs := rel.filterMap fun j => args[j]?
-      let ok := if refined then
-          relArgs.all (fun a => (ctorExprVars a).all bound.contains) &&
-          relArgs.any (fun a => (ctorExprVars a).any smaller.contains)
+      let ok := if refined then callOk args
         else
           let vs := args.filterMap fun | .Unknown u => some u | _ => none
           vs.length == args.length && vs.all bound.contains && vs.any smaller.contains
@@ -218,10 +270,12 @@ def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
       `(command| def $floorId:ident $binders:bracketedBinder* : Nat := $minFloor [$costs,*]
           termination_by $measure:term)
     else `(command| def $floorId:ident $binders:bracketedBinder* : Nat := $minFloor [$costs,*])
-  return #[defCmd, ← `(command| def $argsId:ident : List Nat := [$relStx,*])]
+  let certCmds ← leftOut.zipIdx.mapM fun (r, i) =>
+    certCmd floorId (mkIdent (w ++ `floor ++ Name.mkSimple s!"cert_{i}")) r
+  return #[defCmd, ← `(command| def $argsId:ident : List Nat := [$relStx,*])] ++ certCmds
 
 /-- The floor function `w.floor` for the schedule `indSched`, with `w.floorArgs`, the input positions
-it takes, as candidates to try in turn (refined, then plain), or `none` where the relation has type
+it takes, as candidates to try in turn (certified, refined, then plain), or `none` where the relation has type
 parameters. Its fallback, the constant `0` at every input, is the second component. -/
 def floorCmds (indSched : InductiveSchedule) (w : Name) (siblings : List SpecKey := []) :
     TermElabM (Option (Array (Array (TSyntax `command)) × Array (TSyntax `command))) := do
@@ -238,6 +292,8 @@ def floorCmds (indSched : InductiveSchedule) (w : Name) (siblings : List SpecKey
       let n := argNames[i]!
       inputs := inputs ++ [n]
       binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent n) : $(← PrettyPrinter.delab ty))))
+    -- The certified candidate is tried first, and only when it leaves some rule out.
+    let certified ← floorCmd indSched w inputs binders true (siblings := siblings) (certified := true)
     let refined ← floorCmd indSched w inputs binders true (siblings := siblings)
     let refinedWF ← floorCmd indSched w inputs binders true (wf := true) (siblings := siblings)
     let plain ← floorCmd indSched w inputs binders false
@@ -247,6 +303,7 @@ def floorCmds (indSched : InductiveSchedule) (w : Name) (siblings : List SpecKey
       `($(Syntax.mkNumLit (toString j)))
     let fallback := #[← `(command| def $floorId:ident $binders:bracketedBinder* : Nat := 0),
       ← `(command| def $argsId:ident : List Nat := [$all,*])]
-    return some (#[refined, refinedWF, plain], fallback)
+    let cands := if certified.size > 2 then #[certified, refined, refinedWF, plain] else #[refined, refinedWF, plain]
+    return some (cands, fallback)
 
 end Specimen.DeriveFloors
