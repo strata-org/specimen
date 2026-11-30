@@ -30,6 +30,23 @@ class EnumForComplete (α : Type) (P : α → Prop) [EnumFor α P] : Prop where
 class EnumForSearch (α : Type) (P : α → Prop) [EnumFor α P] : Prop where
   hits : ∀ s l, SearchHits (EnumFor.enum (P := P) (G := SGen) s l) (EnumFor.enum (P := P) (G := Search) s l)
 
+/-- `P`'s enumeration lists every witness at every size (the law behind `Specimen.SearchExhaustive`). -/
+class EnumExhaustive (α : Type) (P : α → Prop) [EnumFor α P] : Prop where
+  produces : ∀ s l x, P x → Produces (EnumFor.enum (P := P) (G := SGen) s l) x
+
+/-- An exhaustive enumeration is complete, at every size. -/
+instance {P : α → Prop} [EnumFor α P] [EnumExhaustive α P] : EnumForComplete α P :=
+  ⟨fun x hx => ⟨0, fun s l _ _ => EnumExhaustive.produces s l x hx⟩⟩
+
+/-- An exhaustive search's `no`: the continuation rejects every witness. -/
+theorem search_refutes {P : α → Prop} {g : SGen α} {x : Search α} (hh : SearchHits g x)
+    (hc : ∀ a, P a → Produces g a) {k : α → Except Plausible.GenError Bool}
+    (h : (x.run (Verdict.ofCheck ∘ k)).toCheck = .ok false) : ∀ a, P a → k a ≠ .ok true := by
+  intro a hp hk
+  have hy : IsYes ((Verdict.ofCheck ∘ k) a) := by simp only [IsYes, Function.comp, hk]; rfl
+  rw [hh _ a (hc a hp) hy] at h
+  exact absurd h (by simp [Verdict.toCheck])
+
 /-- A search for a witness of `P` accepts, at every large enough size, a continuation that accepts a
 witness. -/
 class CheckerSearchComplete (α : Type) (P : α → Prop) [Specimen.CheckerSearch α P] : Prop where
@@ -50,6 +67,12 @@ theorem reach_enum_eqRight {α : Type} (val : α) (s l : Nat) :
 theorem reach_enum_eqLeft {α : Type} (val : α) (s l : Nat) :
     Produces (EnumFor.enum (P := fun x => val = x) (G := SGen) s l) val :=
   produces_pure_iff.mpr rfl
+
+/-- An equality's enumeration, its one solution, is exhaustive. -/
+instance {α : Type} {val : α} : EnumExhaustive α (fun x => x = val) :=
+  ⟨fun s l x hx => hx ▸ reach_enum_eqRight val s l⟩
+instance {α : Type} {val : α} : EnumExhaustive α (fun x => val = x) :=
+  ⟨fun s l x hx => hx ▸ reach_enum_eqLeft val s l⟩
 
 instance {α : Type} {val : α} : EnumForComplete α (fun x => x = val) :=
   ⟨fun x hx => ⟨0, fun s l _ _ => hx ▸ reach_enum_eqRight val s l⟩⟩
