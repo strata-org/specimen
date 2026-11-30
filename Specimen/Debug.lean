@@ -156,6 +156,26 @@ register_option specimen.deriveFloors : Bool := {
   descr := "under specimen.sizeSplit, derive each generator's floor function and use it in the split"
 }
 
+register_option specimen.totalWeightSize : Nat := {
+  defValue := 10
+  descr := "the size at which a derived total program weighs its rules (its generator's weight function and \
+    `specimen.weightModifier`, each weight at least 1), since a total program has no size of its own"
+}
+
+/-- When true, `derive_mutual` also derives a total worker (no fuel, no size) for each checker and
+    enumerator whose termination it can show (`Specimen.DeriveTotal`). -/
+register_option specimen.emitTotal : Bool := {
+  defValue := false
+  descr := "derive total checkers and enumerators (no fuel, no size) with their laws and Decidable/TotalFor instances, where a termination argument is found"
+}
+
+/-- When true, `derive_mutual` reports which checkers and enumerators got total workers, and why the
+    others did not. -/
+register_option specimen.reportTotal : Bool := {
+  defValue := false
+  descr := "report which checkers got total workers (specimen.emitTotal), and why the others did not"
+}
+
 /-- When true (with `specimen.emitBasalt`), `derive_mutual` proves each derived generator complete:
     `W.complete` (every derivation is produced at every large enough size) and a
     `BacktrackGenForComplete` instance, relative to the `BacktrackGenForComplete` and
