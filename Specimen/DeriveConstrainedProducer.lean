@@ -2507,7 +2507,8 @@ def compileSpecComponents (components : List (List SpecKey))
         let some (.done indSched) := finalMemo[key]? | continue
         if indSched.alreadyExists || key.deriveSort != .Generator then continue
         let tF0 ← IO.monoNanosNow
-        let some (cmds, fallback) ← liftTermElabM (Specimen.DeriveFloors.floorCmds indSched globalName)
+        let some (cmds, fallback) ← liftTermElabM (Specimen.DeriveFloors.floorCmds indSched globalName
+            (compMeta.toList.map (·.1)))
           | continue
         let tF1 ← IO.monoNanosNow
         -- The candidates in turn (refined, then plain); one that does not elaborate (its recursion
@@ -2919,7 +2920,8 @@ def emitSpecComponents
       unless gens.isEmpty do hook gens
 
 /-- Under `specimen.emitTotal`, computes the finiteness (`Specimen.finiteness`) of every derived
-    checker and enumerator mode as a greatest fixpoint, starting from all finite.
+    checker and enumerator mode (and generator mode, under `specimen.preferTotal`) as a greatest
+    fixpoint, starting from all finite.
 
     A mode whose chosen schedule reads as unbounded chose it before that was known, so it is
     re-derived; it is infinite only if it still reads so, and then the modes using it are checked
@@ -2928,8 +2930,10 @@ def emitSpecComponents
     a cycle with one member on an infinite schedule would be infinite throughout. -/
 private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (roots : List SpecKey) :
     CommandElabM Unit := do
+  let gens := Lean.Option.get (← getOptions) specimen.preferTotal
   let isTotalKey (k : SpecKey) (e : MemoEntry) : Bool := match e with
-    | MemoEntry.done s => !s.alreadyExists && (k.deriveSort == .Checker || k.deriveSort == .Enumerator)
+    | MemoEntry.done s => !s.alreadyExists &&
+        (k.deriveSort == .Checker || k.deriveSort == .Enumerator || (gens && k.deriveSort == .Generator))
     | _ => false
   let finiteIn (m : Std.HashMap SpecKey MemoEntry) (k : SpecKey) : Bool := match m[k]? with
     | some (MemoEntry.done s) => ((Specimen.finiteness.stored s).getD ⟨true⟩).finite

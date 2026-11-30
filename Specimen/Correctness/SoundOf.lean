@@ -186,6 +186,17 @@ private def ctorLeafCore (top : Bool) : TacticM Unit := withMainContext do
     timerLog s!"  ctor_leaf FAILED on {head} after {((← IO.monoNanosNow) - t0) / 1000000} ms:\n{(toString shown).take 12000}"
   throwError "ctor_leaf: no constructor of {head} closes\n{MessageData.ofGoal goal}"
 
+/-- Whether `ty` is an enumeration: an inductive type without parameters, indices or fields. -/
+def isEnumType (ty : Expr) : MetaM Bool := do
+  let some (.inductInfo iv) := (← whnfR ty).getAppFn.constName?.bind ((← getEnv).find? ·)
+    | return false
+  unless iv.numParams == 0 && iv.numIndices == 0 && !iv.isRec do return false
+  iv.ctors.allM fun c => return (← getConstInfoCtor c).numFields == 0
+
+/-- The cases of `g` on each of `xs` in turn. -/
+def casesEach (g : MVarId) (xs : Array FVarId) : MetaM (List MVarId) :=
+  xs.foldlM (init := [g]) fun gs x => gs.flatMapM fun g => return ((← g.cases x).map (·.mvarId)).toList
+
 /-- Close a goal `R …`, a proposition, by one of `R`'s constructors, its premises as `closePremises`
 does; each constructor in turn, backtracking.
 

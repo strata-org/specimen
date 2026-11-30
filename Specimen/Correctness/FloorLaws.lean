@@ -1,4 +1,5 @@
 import Specimen.Correctness.SplitLaws
+import Specimen.Correctness.SoundOf
 
 /-!
 # The floor of a split
@@ -63,6 +64,22 @@ theorem sizeAt_range_sum_le : ∀ (ps : List Nat) (k : Nat), ((List.range k).map
     simp only [sizeAt, List.getD_cons_zero]
     omega
 
+/-- The subterms of `t` satisfying `p`, outside binders: under one, a term mentions the bound
+variable. -/
+def subtermsOutsideBinders (p : Expr → Bool) (t : Expr) : Array Expr := Id.run do
+  let mut out : Array Expr := #[]
+  let mut todo : List Expr := [t]
+  while !todo.isEmpty do
+    let e := todo.head!
+    todo := todo.tail!
+    if e.hasLooseBVars then continue
+    if p e then out := out.push e
+    match e with
+    | .app f a => todo := f :: a :: todo
+    | .mdata _ b => todo := b :: todo
+    | _ => pure ()
+  return out
+
 open Lean Meta Elab Tactic in
 /-- Each floor application in a hypothesis, in the goal's form of it where the two are definitionally
 equal: a callee's floor at inputs a branch matched apart and built back (`{ ets := Map.mk c.1.1, … }`)
@@ -72,20 +89,15 @@ def alignFloorAtoms : TacticM Unit := withMainContext do
     | some (.str _ "floor") => true
     | _ => false
   -- Only those outside binders: under one, an application mentions the bound variable.
-  let tgt ← instantiateMVars (← getMainTarget)
-  let tgts := Id.run do
-      let mut out : Array Expr := #[]
-      let mut todo : List Expr := [tgt]
-      while !todo.isEmpty do
-        let e := todo.head!
-        todo := todo.tail!
-        if e.hasLooseBVars then continue
-        if isFloor e then out := out.push e
-        match e with
-        | .app f a => todo := f :: a :: todo
-        | .mdata _ b => todo := b :: todo
-        | _ => pure ()
-      return out
+  let mut tgts := subtermsOutsideBinders isFloor (← instantiateMVars (← getMainTarget))
+  -- Hypotheses can also disagree among themselves when the goal has neither form: the first form met
+  -- is kept.
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    unless ← isProp t do continue
+    for e in subtermsOutsideBinders isFloor t do
+      unless tgts.contains e do tgts := tgts.push e
   if tgts.isEmpty then return
   let mut g ← getMainGoal
   for d in ← getLCtx do
@@ -95,7 +107,8 @@ def alignFloorAtoms : TacticM Unit := withMainContext do
     let t' ← Meta.transform t (pre := fun e => do
       unless isFloor e do return .continue
       for tg in tgts do
-        if e != tg && e.getAppFn == tg.getAppFn then
+        if e == tg then return .continue
+        if e.getAppFn == tg.getAppFn then
           if ← withNewMCtxDepth (isDefEq e tg) then return .done tg
       return .continue)
     -- A copy at the end of the context: the goal's form may mention what was introduced after `d`.
@@ -104,9 +117,92 @@ def alignFloorAtoms : TacticM Unit := withMainContext do
       g := g'
   replaceMainGoal [g]
 
+/-- A proof of `prop` (a relation or its negation) by a `@[specimen_check]` law, whose premise comes
+    from the hypotheses up to Boolean negation. -/
+def byCheckLawProof (prop : Expr) : TacticM (Option Expr) := do
+  for l in (specimenCheckExt.getState (← getEnv)).toArray do
+    let saved ← saveState
+    let pv ← mkFreshExprMVar prop
+    let ok ← try
+        let gs ← Lean.Elab.Tactic.run pv.mvarId! (Lean.Elab.Tactic.withoutRecover (evalTactic (← `(tactic|
+          (apply $(mkIdent l):ident
+           all_goals first
+             | assumption
+             | (simp only [Bool.not_eq_eq_eq_not, Bool.not_true, Bool.not_false, Bool.not_eq_true',
+                  Bool.not_eq_false'] at *; assumption)
+             | (simp only [Bool.not_eq_eq_eq_not, Bool.not_true, Bool.not_false, Bool.not_eq_true',
+                  Bool.not_eq_false']; assumption))))))
+        pure gs.isEmpty
+      catch _ => pure false
+    if ok then
+      let pf ← instantiateMVars pv
+      unless pf.hasMVar || pf.hasSorry do return some pf
+    saved.restore
+  return none
+
+/-- The conditions of the `ite`s in `t`, under binders too. A plain walk: `Meta.forEachExpr` would
+    open binders with fresh variables, which would then escape; a condition under a binder has loose
+    bound variables instead. -/
+def iteConds (t : Expr) : Array Expr := Id.run do
+  let mut out : Array Expr := #[]
+  let mut todo : List Expr := [t]
+  while !todo.isEmpty do
+    let e := todo.head!
+    todo := todo.tail!
+    if e.isAppOfArity ``ite 5 then out := out.push (e.getArg! 1)
+    match e with
+    | .app f a => todo := f :: a :: todo
+    | .mdata _ b => todo := b :: todo
+    | .lam _ t b _ | .forallE _ t b _ => todo := t :: b :: todo
+    | .letE _ t v b _ => todo := t :: v :: b :: todo
+    | .proj _ _ b => todo := b :: todo
+    | _ => pure ()
+  return out
+
+/-- `prop` by `decide`, if it closes. -/
+def byDecide? (prop : Expr) : TacticM (Option Expr) := do
+  let pv ← mkFreshExprMVar prop
+  let ok ← try
+      let gs ← Lean.Elab.Tactic.run pv.mvarId! (Lean.Elab.Tactic.withoutRecover
+        (evalTactic (← `(tactic| decide))))
+      pure gs.isEmpty
+    catch _ => pure false
+  if ok then return some (← instantiateMVars pv) else return none
+
+/-- A proof that a floor's guard `c` holds or fails, for `simp` to reduce the `ite` by. -/
+def guardProof? (c : Expr) : TacticM (Option Term) := do
+  if c.hasLooseBVars then return none
+  let c' ← whnfR c
+  -- `TotalFor.nonempty (P := p) = true`, by a hypothesis `p x`
+  if c'.isAppOfArity ``Eq 3 && (c'.getArg! 1).isAppOfArity ``Specimen.TotalFor.nonempty 3 then
+    let ne := c'.getArg! 1
+    let p := ne.getArg! 1
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let x ← mkFreshExprMVar (ne.getArg! 0)
+      let s ← saveState
+      if ← isDefEq d.type (p.beta #[x]) then
+        let pf ← mkAppOptM ``Specimen.TotalFor.nonempty_of
+          #[ne.getArg! 0, p, ne.getArg! 2, ← instantiateMVars x, d.toExpr]
+        return some (← Term.exprToSyntax pf)
+      s.restore
+    return none
+  unless ← isProp c do return none
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if ← isDefEq d.type c then return some (← Term.exprToSyntax d.toExpr)
+  -- a closed guard (`NotFf .anyBool`): decided outright
+  if !c.hasFVar && !c.hasMVar then
+    for prop in [c, mkNot c] do
+      if let some pf ← byDecide? prop then return some (← Term.exprToSyntax pf)
+  -- a guard decided by a hand-written checker's test (`(c.any …) = false`): by its law
+  for prop in [c, mkNot c] do
+    if let some pf ← byCheckLawProof prop then return some (← Term.exprToSyntax pf)
+  return none
+
 /-- A leaf of a floor's lower bound, `W.floor ins ≤ n`: some rule that applies costs at most `n`, given
 the floors of the calls the branch made and what its split drew. -/
-elab "floor_close" : tactic => withMainContext do
+elab "floor_close_core" : tactic => withMainContext do
   let g ← getMainGoal
   let ty ← whnfR (← instantiateMVars (← g.getType))
   unless ty.isAppOfArity ``LE.le 4 do throwError "floor_close: not a bound"
@@ -169,6 +265,11 @@ elab "floor_close" : tactic => withMainContext do
           ids := ids.push (← `(if_pos $(← Term.exprToSyntax (mkFVar d.fvarId))))
       unless ids.isEmpty do
         evalTactic (← `(tactic| try simp only [$[$ids:term],*] at ⊢))
+    -- A rule's guard on a premise (`specimen.preferTotal`), proved and reduced.
+    withMainContext do
+      let pfs ← (iteConds (← instantiateMVars (← getMainTarget))).filterMapM guardProof?
+      unless pfs.isEmpty do
+        evalTactic (← `(tactic| try simp only [$[$pfs:term],*, ↓reduceIte, ite_true] at ⊢))
     -- The guards the branch refuted (`¬ x = y`): the floor's guard on each reduces.
     withMainContext do
       let mut ids : Array Term := #[]
@@ -214,5 +315,31 @@ elab "floor_close" : tactic => withMainContext do
       timerLog s!"  floor_close FAILED:\n{shown.take 6000}"
       throw e
   replaceMainGoal r
+
+/-- `floor_close_core`; failing that, the goal's enumeration-typed variables split (the floor's rules
+    each need one of their values), and each case closed in turn. -/
+elab "floor_close" : tactic => withMainContext do
+  let saved ← saveState
+  try evalTactic (← `(tactic| floor_close_core))
+  catch ex =>
+    -- the goal as it was: a failed attempt leaves goals whose variables the split cannot name
+    saved.restore
+    let g ← getMainGoal
+    -- the floor's matches on them show only once it is unfolded, so take any in the goal
+    let enums ← g.withContext do
+      let lctx ← getLCtx
+      let r ← IO.mkRef (#[] : Array FVarId)
+      Meta.forEachExpr (← instantiateMVars (← g.getType)) fun d => do
+        let .fvar x := d | return
+        unless lctx.contains x do return
+        if (← r.get).contains x then return
+        if ← isEnumType (← inferType d) then r.modify (·.push x)
+      r.get
+    if enums.isEmpty then throw ex
+    for g in ← casesEach g enums do
+      setGoals [g]
+      try evalTactic (← `(tactic| floor_close_core))
+      catch _ => saved.restore; throw ex
+    setGoals []
 
 end Specimen.Correctness

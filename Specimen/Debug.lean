@@ -165,8 +165,15 @@ register_option specimen.totalWeightSize : Nat := {
 /-- When true, `derive_mutual` also derives a total worker (no fuel, no size) for each checker and
     enumerator whose termination it can show (`Specimen.DeriveTotal`). -/
 register_option specimen.emitTotal : Bool := {
-  defValue := false
+  defValue := true
   descr := "derive total checkers and enumerators (no fuel, no size) with their laws and Decidable/TotalFor instances, where a termination argument is found"
+}
+
+/-- When true, a derived generator draws a premise that has a total producer from that producer
+    (`TotalFor.run`) instead of the premise's sized generator. -/
+register_option specimen.preferTotal : Bool := {
+  defValue := true
+  descr := "draw a generator's premises that have total producers from them (TotalFor.run), not from their sized generators"
 }
 
 /-- When true, `derive_mutual` reports which checkers and enumerators got total workers, and why the
@@ -194,7 +201,7 @@ register_option specimen.deferComplete : Bool := {
 }
 
 register_option specimen.completeDropUnreachable : Bool := {
-  defValue := false
+  defValue := true
   descr := "the completeness parts' walks drop the branches that cannot return the case's value \
     (`basalt.walk.dropUnreachable`)"
 }
@@ -219,7 +226,7 @@ register_option specimen.searchSeparately : Bool := {
 }
 
 register_option specimen.completeAllSorts : Bool := {
-  defValue := false
+  defValue := true
   descr := "with specimen.emitComplete, prove the derived enumerators and checkers complete too, not \
     only the generators: each enumerator's `complete` and its searches' `searchHits`/`searchTotal`, each \
     checker's `complete`, and their instances' `EnumForComplete`, `EnumForSearch` and `DecOptComplete`"
