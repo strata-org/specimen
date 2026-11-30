@@ -164,7 +164,7 @@ end SearchHits
 /-- A search that hits finds: the checker's answer is `yes`. -/
 theorem search_yes {g : SGen α} {x : Search α} (hh : SearchHits g x)
     {k : α → Except Plausible.GenError Bool} {a : α} (ha : Produces g a) (hk : k a = .ok true) :
-    (x.run (Verdict.ofCheck ∘ k)).toCheck = .ok true := by
+    (x.run (Verdict.ofCheck ∘ k)).toCheckBounded = .ok true := by
   have hy : IsYes ((Verdict.ofCheck ∘ k) a) := by simp only [IsYes, Function.comp, hk]; rfl
   rw [hh _ a ha hy]; rfl
 
