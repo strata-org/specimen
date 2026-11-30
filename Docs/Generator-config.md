@@ -222,6 +222,18 @@ While this approach is not bad, it has several issues:
 
 Note that the use of size to ensure termination (as a kind of "fuel") is not strictly necessary. Basalt's `partial_fixpoint` eliminates the need for fuel; see `Docs/Specimen-Basalt-port.md` for more about this. Thus we should really be thinking of sizing with respect to effectiveness.
 
+### Total programs: weights without a size
+
+With `specimen.emitTotal` (on by default), a checker or enumerator with a termination argument is also
+derived as a total program (`Specimen.TotalFor`), which takes no fuel and no size. With
+`specimen.preferTotal` (on by default), callers use it in place of the fuelled worker.
+
+A total program still picks its rules with a weighted `backtrack`, but it has no size to pass to the
+weight function or to `specimen.weightModifier`. Each rule is weighted at the fixed size
+`specimen.totalWeightSize` (default 10): recursive rules at that size, base rules at 0. Weights are
+clamped to at least 1, so every rule stays reachable, and `run_holds` holds whatever the weights are.
+Passing the caller's size as a weight-only hint would restore the size lever; it is not implemented.
+
 ### Controlling the distribution
 
 The size parameter is capturing one aspect of the *distribution* of values that a generator produces. 

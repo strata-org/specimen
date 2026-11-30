@@ -1630,17 +1630,21 @@ def unboundedDep (memo : Std.HashMap SpecKey MemoEntry) (depKey : SpecKey)
   return !(← Specimen.siteFinite (Specimen.finiteness.read memo) depKey args)
 
 /-- A step's contribution to `BudgetAwareScore.unbounded`. Nonzero only under `specimen.emitTotal`,
-    for checkers and enumerators. -/
+    for checkers and enumerators, and for generators under `specimen.preferTotal`. -/
 def unboundedSteps (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry)
     (step : ScheduleStep) : MetaM Nat := do
-  unless (key.deriveSort == .Checker || key.deriveSort == .Enumerator) &&
+  -- A finite generator gets a total version, which its callers draw from.
+  unless (key.deriveSort == .Checker || key.deriveSort == .Enumerator ||
+        (key.deriveSort == .Generator && Lean.Option.get (← getOptions) specimen.preferTotal)) &&
       Lean.Option.get (← getOptions) specimen.emitTotal do return 0
   match step with
   | .Unconstrained .. => pure 1
-  | .SuchThat outputs (.NonRec (indName, args)) _ =>
+  | .SuchThat outputs (.NonRec (indName, args)) ps =>
     let outputIdxs := outputs.filterMap fun (n, _) =>
       args.findIdx? fun a => match a with | .Unknown v => v == n | _ => false
-    let depKey : SpecKey := { inductiveName := indName, outputIndices := outputIdxs, deriveSort := .Enumerator }
+    -- Keyed by the step's own sort, as the memo and `ModeProperty.stepDeps` are.
+    let depKey : SpecKey := { inductiveName := indName, outputIndices := outputIdxs,
+                              deriveSort := match ps with | .Generator => .Generator | .Enumerator => .Enumerator }
     pure (if (← unboundedDep memo depKey args) then 1 else 0)
   | .Check (.NonRec (indName, args)) _ =>
     let depKey : SpecKey := { inductiveName := indName, outputIndices := [], deriveSort := .Checker }
