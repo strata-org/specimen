@@ -3,6 +3,7 @@ import Specimen.Schedules
 import Specimen.Debug
 import Specimen.TotalFor
 import Specimen.SizeChange
+import Specimen.ModeProperty
 import Specimen.TotalTactic
 import Specimen.Scoring
 import Lean.Elab.Command
@@ -1420,46 +1421,7 @@ def modeBinders (key : SpecKey) (argNames : List Name) :
         binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent n) : $(← PrettyPrinter.delab ty))))
     return .ok (args, inputs, outputs, binders, recs, types, outLevel.normalize)
 
-/-- `finiteTypeCard`'s answers. They depend only on the type's declaration, so never go stale. -/
-initialize finiteTypeCache : IO.Ref (Std.HashMap Name (Option Nat)) ← IO.mkRef {}
-
-/-- The number of values of the type `n` if it is finite, saturating at 10^12, and `none` if it is not:
-    `Bool`, or a non-recursive inductive without parameters or indices whose fields all have finite
-    types. -/
-partial def finiteTypeCard (n : Name) (visiting : List Name := []) : MetaM (Option Nat) := do
-  let cap := 1000000000000
-  if n == ``Bool then return some 2
-  if let some b := (← finiteTypeCache.get)[n]? then return b
-  if visiting.contains n then return none
-  let r ← do
-    let some (.inductInfo ii) := (← getEnv).find? n | pure none
-    if ii.numParams != 0 || ii.numIndices != 0 || ii.isRec || !ii.levelParams.isEmpty then pure none else
-    let mut total := 0
-    for c in ii.ctors do
-      let ci ← getConstInfoCtor c
-      let some k ← forallTelescopeReducing ci.type fun xs _ => do
-          let mut prod := 1
-          for x in xs do
-            match ← whnf (← inferType x) with
-            | .const m [] =>
-              let some k ← finiteTypeCard m (n :: visiting) | return none
-              prod := min (prod * k) cap
-            | _ => return none
-          return some prod
-        | return none
-      total := min (total + k) cap
-    pure (some total)
-  finiteTypeCache.modify (·.insert n r)
-  return r
-
-/-- Whether the type `n` is finite and small enough to enumerate: at most `specimen.finiteTypeLimit`
-    values. Drawing a value of such a type is a finite search; a total worker enumerates the values
-    eagerly and proves its completeness over them, so a type with many is better left unbounded. -/
-def isFiniteType (n : Name) (_visiting : List Name := []) : MetaM Bool := do
-  let some k ← finiteTypeCard n | return false
-  return k ≤ specimen.finiteTypeLimit.get (← getOptions)
-
-/-- An `AllValues` instance for the finite type `n` (`isFiniteType`), after those of its
+/-- An `AllValues` instance for the finite type `n` (`Specimen.isFiniteType`), after those of its
     fields' types, unless it has one: each constructor applied to every value of its fields. -/
 partial def allValuesCmds (n : Name) (seen : List Name := []) :
     TermElabM (Array (TSyntax `command)) := do
@@ -1557,7 +1519,7 @@ def finiteTypes (ms : Array Member) (attrKind : AttributeKind := .global) : Comm
     for r in m.rules do
       for st in r.steps do
         if let .Unconstrained _ (.NonRec (n, [])) _ := st then
-          if !finite.contains n && (← liftTermElabM (isFiniteType n)) then
+          if !finite.contains n && (← liftTermElabM (Specimen.isFiniteType n)) then
             finite := n :: finite
             for c in ← liftTermElabM (allValuesCmds n) do
               try elabCommand (setInstanceVisibility c attrKind) catch e => logError e.toMessageData
