@@ -222,8 +222,29 @@ elab_rules : tactic | `(tactic| ctor_leaf) => withMainContext do
       replaceMainGoal (gs.map (·.mvarId)).toList
       split := true
     if split then evalTactic (← `(tactic| try dsimp only at *))
+  -- An equation between constructor applications (`(a, b) :: t = (k, v) :: r`, from a rule matching an
+  -- input the match tree already took apart): into equations of the components.
+  evalTactic (← `(tactic| try injections))
   evalTactic (← `(tactic| try subst_vars))
-  ctorLeafCore true
+  let saved ← saveState
+  try ctorLeafCore true
+  catch ex =>
+    -- A match tree joins rules that differ only in an enumeration's value (`flatT`, `flatF`): split
+    -- the goal's enumeration-typed variables, so that each case is one constructor's.
+    let enums ← withMainContext do
+      let mut out : Array FVarId := #[]
+      for a in (← instantiateMVars (← (← getMainGoal).getType)).getAppArgs do
+        let .fvar x := a | continue
+        if !out.contains x && (← isEnumType (← inferType a)) then out := out.push x
+      pure out
+    if enums.isEmpty then throw ex
+    saved.restore
+    for g in ← casesEach (← getMainGoal) enums do
+      setGoals [g]
+      evalTactic (← `(tactic| try subst_vars))
+      try ctorLeafCore true
+      catch _ => saved.restore; throw ex
+    setGoals []
 
 elab_rules : tactic | `(tactic| ctor_leaf_nested) => withMainContext do
   evalTactic (← `(tactic| try subst_vars))
