@@ -190,7 +190,7 @@ end SearchFinds
 
 /-! ## What a checker's search for a witness establishes -/
 
-theorem toCheck_ok_true {v : Verdict} (h : v.toCheck = .ok true) : v = .yes := by
+theorem toCheck_ok_true {v : Verdict} (h : v.toCheckBounded = .ok true) : v = .yes := by
   cases v <;> first | rfl | cases h
 
 theorem ofCheck_yes {r : Except Plausible.GenError Bool} (h : Verdict.ofCheck r = .yes) : r = .ok true := by
@@ -200,7 +200,7 @@ theorem ofCheck_yes {r : Except Plausible.GenError Bool} (h : Verdict.ofCheck r 
 soundness, a witness of the premise, of which the continuation accepted. -/
 theorem search_accepts {x : Search α} {g : SGen α} {P : α → Prop} (hf : SearchFinds x g)
     (hs : succObs.spec g P) {k : α → Except Plausible.GenError Bool}
-    (h : (x.run (Verdict.ofCheck ∘ k)).toCheck = .ok true) : ∃ a, P a ∧ k a = .ok true := by
+    (h : (x.run (Verdict.ofCheck ∘ k)).toCheckBounded = .ok true) : ∃ a, P a ∧ k a = .ok true := by
   obtain ⟨a, ha, hk⟩ := hf _ (toCheck_ok_true h)
   exact ⟨a, hs a ha, ofCheck_yes hk⟩
 
