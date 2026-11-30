@@ -140,6 +140,45 @@ def byCheckLawProof (prop : Expr) : TacticM (Option Expr) := do
     saved.restore
   return none
 
+/-- Close `W.floor ins ≤ n` by one of `fl`'s certificates `fl.cert_i` (a rule left out of the floor
+    because it calls the relation at an input not smaller), then `omega` over the calls' floors. -/
+def floorByCert (fl : Name) : TacticM Bool := do
+  let env ← getEnv
+  let mut i := 0
+  while env.contains (fl ++ Name.mkSimple s!"cert_{i}") do
+    let cN := fl ++ Name.mkSimple s!"cert_{i}"
+    i := i + 1
+    let saved ← saveState
+    if ← withMainContext (try floorByCertAt fl cN catch _ => pure false) then return true
+    saved.restore
+  return false
+where
+  floorByCertAt (fl cN : Name) : TacticM Bool := do
+    let g ← getMainGoal
+    let tgt ← whnfR (← instantiateMVars (← g.getType))
+    unless tgt.isAppOfArity ``LE.le 4 do return false
+    let (xs, _, cty) ← forallMetaTelescopeReducing (← inferType (← mkConstWithFreshMVarLevels cN))
+    let cty ← whnfR cty
+    unless ← isDefEq (cty.getArg! 2) (tgt.getArg! 2) do return false
+    -- the certificate's other variables (an input the rule's call drew) from the hypotheses bounding
+    -- the calls' floors
+    for app in subtermsOutsideBinders (·.isAppOf fl) (← instantiateMVars (cty.getArg! 3)) do
+      if !(← instantiateMVars app).hasMVar then continue
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let t ← instantiateMVars d.type
+        if t.isAppOfArity ``LE.le 4 && (t.getArg! 2).isAppOf fl then
+          let s ← saveState
+          unless ← isDefEq app (t.getArg! 2) do s.restore
+          if !(← instantiateMVars app).hasMVar then break
+    let pf ← instantiateMVars (mkAppN (← mkConstWithFreshMVarLevels cN) xs)
+    if pf.hasMVar then return false
+    let rest ← mkFreshExprMVar (← mkAppM ``LE.le #[cty.getArg! 3, tgt.getArg! 3])
+    g.assign (← mkAppM ``Nat.le_trans #[pf, rest])
+    replaceMainGoal [rest.mvarId!]
+    evalTactic (← `(tactic| omega))
+    return (← getUnsolvedGoals).isEmpty
+
 /-- The conditions of the `ite`s in `t`, under binders too. A plain walk: `Meta.forEachExpr` would
     open binders with fresh variables, which would then escape; a condition under a binder has loose
     bound variables instead. -/
@@ -251,6 +290,8 @@ elab "floor_close_core" : tactic => withMainContext do
       List.map_cons, List.map_nil, List.sum_append, List.sum_cons, List.sum_nil, List.nil_append,
       List.singleton_append, Nat.add_zero, Nat.zero_add] at $(mkIdent `hps):ident))
     if ← closes "floor_close.omega" (← `(tactic| omega)) then return
+    -- A rule the floor leaves out (`DeriveFloors.floorCmd`): by its certificate.
+    if ← floorByCert fl then return
     -- A guard the branch passed (`decide (x = c) = true`), as the equation it decided, substituted:
     -- the floor's guard on it then reduces.
     evalTactic (← `(tactic| try simp only [decide_eq_true_eq, decide_eq_false_iff_not,
