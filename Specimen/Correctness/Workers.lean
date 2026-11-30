@@ -8,20 +8,24 @@ open Lean Elab Term Meta
 
 namespace Specimen
 
-/-- The derived worker of sort `sort` (`gen`, `enum`, `check`) for relation `rel` at outputs `is`: the
-one declared in namespace `ns?` if given; otherwise the one whose instance is visible here (global, or
-scoped to the current namespace or an open one, or local to this file), and if several are, the one
-declared in the current namespace. An error if none is, or several. -/
+/-- The derived worker of sort `sort` (`gen`, `enum`, `check`, or `total` for the total program) for
+relation `rel` at outputs `is`: the one declared in namespace `ns?` if given; otherwise the one whose
+instance is visible here (global, or scoped to the current namespace or an open one, or local to this
+file), and if several are, the one declared in the current namespace. An error if none is, or several. -/
 def resolveWorker (sort : String) (rel : Name) (is : List Nat) (ns? : Option Name := none) :
     MetaM Name := do
+  let total := sort == "total"
   let some sort' := (match sort with
       | "gen" => some Schedules.DeriveSort.Generator | "enum" => some .Enumerator
-      | "check" => some .Checker | _ => none)
-    | throwError "unknown worker sort {sort}: expected gen, enum or check"
+      | "check" => some .Checker | "total" => some (if is.isEmpty then .Checker else .Enumerator)
+      | _ => none)
+    | throwError "unknown worker sort {sort}: expected gen, enum, check or total"
   let currNs ← getCurrNamespace
   let opened := (← getOpenDecls).filterMap fun | .simple ns _ => some ns | _ => none
   let mainMod ← getMainModule
-  let all : Array (Name × WorkerInfo) := (derivedWorkers (← getEnv)).filter fun (_, i) =>
+  let env ← getEnv
+  let ws := if total then totalWorkers env else derivedWorkers env
+  let all : Array (Name × WorkerInfo) := ws.filter fun (_, i) =>
     i.sort == sort' && i.rel == rel && i.outs == is
   let visible : Array (Name × WorkerInfo) := match ns? with
     | some ns => all.filter fun (w, _) => w.getPrefix == ns
@@ -37,7 +41,7 @@ def resolveWorker (sort : String) (rel : Name) (is : List Nat) (ns? : Option Nam
   | ws, _ => throwError "several derived {sort} workers for {rel} at outputs {is} are visible here, \
       declared in {ws.map fun (w, _) => w.getPrefix}: name one, `worker% (ns := N) …`"
 
-syntax workerSort := &"gen" <|> &"enum" <|> &"check"
+syntax workerSort := &"gen" <|> &"enum" <|> &"check" <|> &"total"
 /-- `(ns := N)`: the worker declared in namespace `N`. -/
 syntax workerNs := "(" &"ns" " := " ident ")"
 /-- A derived worker by what it derives: `gen R [i, …]`, optionally `(ns := N) gen R [i, …]`. -/
