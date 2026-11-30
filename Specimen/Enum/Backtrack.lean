@@ -33,9 +33,9 @@ tried, until one does not fail; fail if every one does. A branch of weight `0` i
 Not `Alternative`: `x <|> y` tries `x` first, so an enumeration reading it as a union would list
 values of `y` its distribution never produces. Here every branch of positive weight is tried first
 with positive probability, so its values are exactly the branches' values, and an enumeration may
-read it as their union (`EnumeratesSome.backtrack`). -/
-class Backtrack (G : Type → Type) where
-  backtrack {α : Type} : List (Nat × (Unit → G α)) → G α
+read it as their union (`EnumeratesSome.backtrack`). Universe-polymorphic, like `Fail`. -/
+class Backtrack.{u, v} (G : Type u → Type v) where
+  backtrack {α : Type u} : List (Nat × (Unit → G α)) → G α
 
 namespace Backtrack
 

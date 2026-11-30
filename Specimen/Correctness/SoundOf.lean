@@ -1,4 +1,5 @@
 import Specimen.Correctness.SuccObs
+import Specimen.Correctness.TotalLaws
 import Specimen.Debug
 import Specimen.Correctness.CheckHyps
 import Specimen.Correctness.ParallelBlock

@@ -1017,11 +1017,14 @@ syntax (name := specimenAudit) "#specimen_audit " str : command
     let ws := ws.filter (·.2 == k) |>.map (·.1)
     let has (s : String) := (ws.filter fun w => env.contains (w ++ Name.mkSimple s)).size
     logInfo m!"{k}: workers {ws.size}; sound {has "sound"}; checkSound {has "checkSound"}; searchSound {has "searchSound"}; complete {has "complete"}; instComplete {has "instComplete"}; searchHits {has "searchHits"}"
+  -- total workers' laws: `dec_iff` for checkers, `run_holds` for enumerators
+  let totals := ws.filterMap fun (w, _) => #[w ++ `dec_iff, w ++ `run_holds].find? env.contains
+  unless totals.isEmpty do logInfo m!"total: {totals.size} workers with laws"
   let roots := ws.filterMap fun (w, _) => if env.contains (w ++ `complete) then some (w ++ `complete) else none
   -- every law of every worker: soundness, the searches', completeness, the instances'
   let laws := ws.flatMap fun (w, _) =>
     #[`sound, `checkSound, `searchSound, `searchFinds, `searchHits, `complete, `instComplete,
-      `instSearch].filterMap fun s => if env.contains (w ++ s) then some (w ++ s) else none
+      `instSearch, `dec_iff, `run_holds].filterMap fun s => if env.contains (w ++ s) then some (w ++ s) else none
   -- laws missing: those the derivations asked for, and besides soundness if any worker has it and
   -- completeness if any has it
   let names := ws.map (·.1)

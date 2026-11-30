@@ -33,10 +33,11 @@ goes through `choose` (`pickFrom`, `branches`), which every interpretation reads
 
 namespace Specimen
 
-/-- A generator monad in which a branch can produce nothing. -/
-class Fail (G : Type → Type) where
+/-- A generator monad in which a branch can produce nothing. Universe-polymorphic, since a total
+    program's monad (`Specimen.TotalFor`) lives at its values' universe. -/
+class Fail.{u, v} (G : Type u → Type v) where
   /-- No value here. -/
-  fail : G α
+  fail {α : Type u} : G α
 
 /-- A generator monad in which a branch can fail without refuting: out of fuel, say, so a search
 should look elsewhere and not conclude there is nothing. `e` says why. -/

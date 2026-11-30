@@ -14,6 +14,7 @@ import Specimen.Rejections
 import Specimen.Utils
 import Specimen.Debug
 import Specimen.DeriveFloors
+import Specimen.DeriveTotal
 import Plausible.Arbitrary
 
 import Lean.Elab.Command
@@ -1310,6 +1311,10 @@ private partial def synthExternalConstraints (indName : Name) (args : List Const
     try buildSynth 0 (.const indName indLevels) #[] 0
     catch _ => pure #[]
 
+/-- A spec's type-class requirements: each class paired with the argument position of the type
+    parameter it constrains. -/
+abbrev ParamConstraints := Array (Name × Nat)
+
 /-- Compute constraints for a single spec given a map of already-computed dep constraints.
     `depConstraintMap` contains constraints for internal deps (specs in the same derive_mutual).
     For external deps (not in the map), uses synthesis to discover constraints.
@@ -1318,12 +1323,21 @@ private partial def synthExternalConstraints (indName : Name) (args : List Const
     constraints for sibling specs in the same SCC. Pass `none` for non-mutual specs. -/
 def computeSpecConstraints (indSched : InductiveSchedule)
     (typeParamNames : Array Name) (ownDeriveSort : DeriveSort)
-    (depConstraintMap : Std.HashMap SpecKey (Array Name))
-    (siblingConstraints : Option (Std.HashMap SpecKey (Array Name)) := none)
-    : TermElabM (Array Name) := do
+    (depConstraintMap : Std.HashMap SpecKey ParamConstraints)
+    (siblingConstraints : Option (Std.HashMap SpecKey ParamConstraints) := none)
+    : TermElabM ParamConstraints := do
   if typeParamNames.isEmpty then return #[]
   let typeParamSet := Std.HashSet.ofArray typeParamNames
-  let mut constraints : Std.HashSet Name := {}
+  let mut constraints : Std.HashSet (Name × Nat) := {}
+  let posOf (n : Name) : Option Nat := indSched.argNames.idxOf? n
+  -- Each class on each type parameter in `refs`.
+  let onRefs (cs : Array Name) (refs : Std.HashSet Name) : Array (Name × Nat) :=
+    cs.flatMap fun c => refs.toArray.filterMap fun n => (posOf n).map (c, ·)
+  -- A callee's constraints, moved onto the type parameters its argument at that position mentions.
+  let through (depCs : ParamConstraints) (args : List ConstructorExpr) : Array (Name × Nat) :=
+    depCs.flatMap fun (c, i) => match args[i]? with
+      | some a => onRefs #[c] (extractTypeParamRefs typeParamSet a)
+      | none => #[]
   let allScheds := indSched.baseSchedules ++ indSched.recSchedules
   let allSteps := allScheds.flatMap (fun (_, (steps, _)) => steps)
   for step in allSteps do
@@ -1348,47 +1362,48 @@ def computeSpecConstraints (indSched : InductiveSchedule)
         pure ()  -- shouldn't happen, but guard
       else if typeParamNames.contains indName then
         -- Bare type param: add own-sort class directly
-        constraints := constraints.insert tcName
+        for x in onRefs #[tcName] (Std.HashSet.ofList [indName]) do constraints := constraints.insert x
       else if !refs.isEmpty then
-        -- Compound type containing type params: synthesis to discover requirements
+        -- Compound type containing type params: synthesize the requirements, placed on the
+        -- parameters it mentions.
         let found ← synthExternalConstraints indName args typeParamNames tcName
-        for c in found do constraints := constraints.insert c
+        for x in onRefs found refs do constraints := constraints.insert x
     | .Unconstrained _ (.Rec ..) _ => pure ()
-    | .Unconstrained _ (.MutRec sibName _) _ =>
+    | .Unconstrained _ (.MutRec sibName sargs) _ =>
       if let some sibs := siblingConstraints then
         let sibKey : SpecKey := { inductiveName := sibName, outputIndices := [], deriveSort := ownDeriveSort }
         if let some sibCs := sibs[sibKey]? then
-          for c in sibCs do constraints := constraints.insert c
+          for x in through sibCs sargs do constraints := constraints.insert x
     | .Check (.NonRec (indName, args)) _ =>
       let refs := args.foldl (fun acc a => acc.union (extractTypeParamRefs typeParamSet a)) ({} : Std.HashSet Name)
       if !refs.isEmpty then
         -- Eq/Ne checks require DecidableEq on the type param
         if indName == ``Eq || indName == ``Ne then
-          constraints := constraints.insert ``DecidableEq
+          for x in onRefs #[``DecidableEq] refs do constraints := constraints.insert x
         else
           -- Look up dep constraints from our map first (internal dep)
           let depKey : SpecKey := { inductiveName := indName, outputIndices := [], deriveSort := .Checker }
           match depConstraintMap[depKey]? with
-          | some depCs => for c in depCs do constraints := constraints.insert c
+          | some depCs => for x in through depCs args do constraints := constraints.insert x
           | none =>
             -- Check sibling constraints (mutual block)
             let fromSibling := siblingConstraints.bind (·[depKey]?)
             match fromSibling with
-            | some depCs => for c in depCs do constraints := constraints.insert c
+            | some depCs => for x in through depCs args do constraints := constraints.insert x
             | none =>
               -- External dep: use synthesis
               let found ← synthExternalConstraints indName args typeParamNames ``DecOpt
               if found.isEmpty then
                 -- Synthesis failed; fall back to checker defaults
-                constraints := constraints.insert ``Enum |>.insert ``DecidableEq
+                for x in onRefs #[``Enum, ``DecidableEq] refs do constraints := constraints.insert x
               else
-                for c in found do constraints := constraints.insert c
+                for x in onRefs found refs do constraints := constraints.insert x
     | .Check (.Rec ..) _ => pure ()
-    | .Check (.MutRec sibName _) _ =>
+    | .Check (.MutRec sibName sargs) _ =>
       if let some sibs := siblingConstraints then
         let sibKey : SpecKey := { inductiveName := sibName, outputIndices := [], deriveSort := .Checker }
         if let some sibCs := sibs[sibKey]? then
-          for c in sibCs do constraints := constraints.insert c
+          for x in through sibCs sargs do constraints := constraints.insert x
     | .SuchThat vs (.NonRec (indName, args)) ps =>
       -- the type parameters the step's arguments mention, and those its outputs' types do: an output
       -- of a type parameter's type may show it nowhere else (`a = b` has it only as `Eq`'s implicit
@@ -1409,7 +1424,10 @@ def computeSpecConstraints (indSched : InductiveSchedule)
         let known := (depConstraintMap[depKey]? <|> siblingConstraints.bind (·[depKey]?)).filter
           fun cs => !cs.isEmpty || outTyRefs.isEmpty
         match known with
-        | some depCs => for c in depCs do constraints := constraints.insert c
+        | some depCs =>
+          for x in through depCs args do constraints := constraints.insert x
+          -- A parameter that only an output's type mentions gets the callee's classes too.
+          for x in onRefs (depCs.map (·.1)) outTyRefs do constraints := constraints.insert x
         | none =>
           do
             let tcName := match ps with
@@ -1431,13 +1449,13 @@ def computeSpecConstraints (indSched : InductiveSchedule)
                 if f.isEmpty then synthExternalConstraints indName args typeParamNames tcName outNames touched
                 else pure f
               | none => synthExternalConstraints indName args typeParamNames tcName outNames touched
-            for c in found do constraints := constraints.insert c
+            for x in onRefs found refs do constraints := constraints.insert x
     | .SuchThat _ (.Rec ..) _ => pure ()
-    | .SuchThat _ (.MutRec sibName _) _ =>
+    | .SuchThat _ (.MutRec sibName sargs) _ =>
       if let some sibs := siblingConstraints then
         let sibKey : SpecKey := { inductiveName := sibName, outputIndices := [], deriveSort := ownDeriveSort }
         if let some sibCs := sibs[sibKey]? then
-          for c in sibCs do constraints := constraints.insert c
+          for x in through sibCs sargs do constraints := constraints.insert x
     | _ => pure ()
   return constraints.toArray
 
@@ -1446,8 +1464,8 @@ def computeSpecConstraints (indSched : InductiveSchedule)
     all its non-mutual deps already have their constraints computed.
     For mutual blocks, uses fixed-point iteration until stable. -/
 def propagateConstraints (components : List (List SpecKey))
-    (memo : Std.HashMap SpecKey MemoEntry) : TermElabM (Std.HashMap SpecKey (Array Name)) := do
-  let mut result : Std.HashMap SpecKey (Array Name) := {}
+    (memo : Std.HashMap SpecKey MemoEntry) : TermElabM (Std.HashMap SpecKey ParamConstraints) := do
+  let mut result : Std.HashMap SpecKey ParamConstraints := {}
   for comp in components do
     if comp.length == 1 then
       -- Single-spec component: compute directly using already-computed dep constraints
@@ -1470,7 +1488,7 @@ def propagateConstraints (components : List (List SpecKey))
       | _ => result := result.insert key #[]
     else
       -- Mutual block: fixed-point iteration
-      let mut sibMap : Std.HashMap SpecKey (Array Name) := {}
+      let mut sibMap : Std.HashMap SpecKey ParamConstraints := {}
       for key in comp do sibMap := sibMap.insert key #[]
       let mut changed := true
       while changed do
@@ -1502,7 +1520,7 @@ def propagateConstraints (components : List (List SpecKey))
     `siblings` is the list of specs in the same mutual block (for rewriting to Source.MutRec). -/
 def compileInductiveSchedule (indSched : InductiveSchedule)
     (globalName : Name) (siblings : List (Name × List Nat × Name × DeriveSort))
-    (requiredConstraints : Option (Array Name) := none)
+    (requiredConstraints : Option ParamConstraints := none)
     : TermElabM (TSyntax `command × TSyntax `command) := do
   let key := indSched.key
   let indInfo ← getConstInfoInduct key.inductiveName
@@ -2421,7 +2439,7 @@ def specimenWorkerName (indName : Name) (outIdxs : List Nat) (ds : DeriveSort)
     time split so the two halves of the `codegen+pp` phase can be sized independently. -/
 def compileSpecComponents (components : List (List SpecKey))
     (finalMemo : Std.HashMap SpecKey MemoEntry)
-    (constraintMap : Std.HashMap SpecKey (Array Name) := {})
+    (constraintMap : Std.HashMap SpecKey ParamConstraints := {})
     (buildCodeMap : Bool := true)
     : CommandElabM (Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command))
                     × Std.HashMap SpecKey (String × String)) := do
@@ -2495,6 +2513,15 @@ def compileSpecComponents (components : List (List SpecKey))
           timerLog s!"  floorfn {key.inductiveName}{key.outputIndices}: refined floor dropped: {("; ".intercalate why.toList).take 400}"
         if reportTimers then
           timerLog s!"  floorfn {key.inductiveName}{key.outputIndices}: derive {(tF1 - tF0) / 1000000} ms, elab {((← IO.monoNanosNow) - tF1) / 1000000} ms at {tF0 / 1000000}"
+    -- The component's total workers (`specimen.emitTotal`), alongside the fuelled ones.
+    if Lean.Option.get (← getOptions) specimen.emitTotal then
+      let comp := compMeta.filterMap fun (key, gn) => match finalMemo[key]? with
+        | some (.done s) => some (key, gn, s)
+        | _ => none
+      let tT0 ← IO.monoMsNow
+      Specimen.DeriveTotal.deriveTotals comp compSiblings
+      if reportTimers then
+        timerLog s!"  totals {comp.toList.map fun (k, _, _) => s!"{k.inductiveName.getString!}{k.outputIndices}"}: {(← IO.monoMsNow) - tT0} ms"
     -- Each spec's code in a task of its own (`specimen.parallelCodegen`), started now that the
     -- component's floors, which the code calls, are in the environment the task copies.
     if parallel then
@@ -2992,7 +3019,10 @@ def elabDeriveMutual : CommandElab := fun stx => do
         let constraintMap ← liftTermElabM <| propagateConstraints components finalMemo
         -- Compute type param indices per spec and detect instance-param constraints (for display)
         let mut typeParamIdxMap : Std.HashMap SpecKey (Array Nat) := {}
-        let mut displayConstraintMap := constraintMap
+        let classesOf (cs : ParamConstraints) : Array Name :=
+          cs.foldl (fun acc (c, _) => if acc.contains c then acc else acc.push c) #[]
+        let mut displayConstraintMap : Std.HashMap SpecKey (Array Name) :=
+          constraintMap.fold (fun m k cs => m.insert k (classesOf cs)) {}
         for (key, _) in constraintMap.toList do
           let (idxs, extraCs) ← liftTermElabM do
             try
@@ -3027,6 +3057,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
             (if Lean.Option.get (← getOptions) specimen.emitBasalt then [Name.mkStr2 "Basalt" "ArbitrarySized"]
              else []))
         for (key, cs) in constraintMap.toList do
+          let cs := classesOf cs
           if cs.isEmpty then continue
           let numArgs ← liftTermElabM do
             try pure ((← getComponentsOfArrowType (← getConstInfoInduct key.inductiveName).type).size - 1)
