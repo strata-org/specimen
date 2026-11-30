@@ -129,6 +129,8 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
   let lhs' ← whnfR lhs
   let fv := mkFVar h.fvarId
   let again := checkHyps facts unfolds
+  -- the first reason a fact or search here failed, for the final error
+  let deeper ← IO.mkRef (none : Option MessageData)
   let run (tac : TSyntax `tactic) : TacticM Unit := do
     let kind := tac.raw.getKind.toString.splitOn "." |>.getLast!
     timeIn s!"check_hyps.{kind}" (evalTactic tac)
@@ -251,11 +253,26 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
     let hw := mkIdent (← mkFreshUserName `hwit).eraseMacroScopes
     let hk := mkIdent (← mkFreshUserName `hcont).eraseMacroScopes
     let saved ← saveState
-    try
-      run (← `(tactic| obtain ⟨$w:ident, $hw:ident, $hk:ident⟩ := $lem:ident $hId:ident))
-      run (← `(tactic| clear $hw:ident $hId:ident))
-      again; return
-    catch _ => saved.restore
+    let read ← try
+        run (← `(tactic| obtain ⟨$w:ident, $hw:ident, $hk:ident⟩ := $lem:ident $hId:ident))
+        run (← `(tactic| clear $hw:ident $hId:ident))
+        pure true
+      catch e =>
+        saved.restore
+        -- usually a missing `ArbitrarySizedSearch` instance: name it
+        let α := lhs.getArg! 0
+        let law ← try
+            let ty ← mkAppM (Name.mkStr3 "Specimen" "Correctness" "ArbitrarySizedSearch") #[α]
+            discard <| synthInstance ty; pure none
+          catch _ => pure (some α)
+        let why := match law with
+          | some α => m!"it draws a `{α}` freely, and no `ArbitrarySizedSearch {α}` instance says \
+              what that draw's search finds"
+          | none => m!"its draw, by `checkerSearchAll_accepts`: {e.toMessageData}"
+        deeper.modify (·.orElse fun _ => some why)
+        pure false
+    -- outside the `try`, so a later failure is not blamed on this search
+    if read then again; return
   -- a call: a fact
   -- A fact is tried only where its hypothesis is about the same head as this run: unifying against
   -- every fact, at every step, unfolds the inputs' terms each time. A search or a checker's instance
@@ -306,6 +323,7 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
       | none => computeHead
     unless viaInstance || fHead.isNone || fHead == lhsHead do continue
     let saved ← saveState
+    let applied ← IO.mkRef false
     try
       let t ← inferType f
       let (xs, bis, _) ← forallMetaTelescopeReducing t
@@ -316,6 +334,7 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
       for (x, bi) in xs.zip bis do
         if bi.isInstImplicit && !(← x.mvarId!.isAssigned) then
           x.mvarId!.assign (← synthInstance (← instantiateMVars (← inferType x)))
+      applied.set true
       let pf ← instantiateMVars (mkAppN f (xs.pop.push fv))
       let ty ← inferType pf
       let rel := (← mkFreshUserName `hrel).eraseMacroScopes
@@ -328,7 +347,11 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
         let hk := mkIdent (← mkFreshUserName `hcont).eraseMacroScopes
         run (← `(tactic| obtain ⟨$w:ident, $hw:ident, $hk:ident⟩ := $(mkIdent rel):ident))
       again; return
-    catch _ => saved.restore
+    catch e =>
+      -- The fact applied but what followed failed: keep that error in case no other fact works.
+      if ← applied.get then
+        deeper.modify (·.orElse fun _ => some m!"after reading it by {f}: {e.toMessageData}")
+      saved.restore
   -- a run of a worker being proved: its unfolding
   if let some fn := lhs.getAppFn.constName? then
     if let some (_, eqn) := unfolds.find? (·.1 == fn) then
@@ -353,7 +376,9 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
     let mut out := #[]
     for g in gs do setGoals [g]; again; out := out ++ (← getGoals)
     setGoals out.toList; return
-  throwError "checkHyps: cannot read {lhs}"
+  match ← deeper.get with
+  | some why => throwError "checkHyps: cannot read {lhs}: {why}"
+  | none => throwError "checkHyps: cannot read {lhs}"
 
 end Specimen.Correctness
 
