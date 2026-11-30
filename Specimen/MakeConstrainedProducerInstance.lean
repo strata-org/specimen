@@ -280,6 +280,17 @@ def mkConstrainedProducerTypeClassInstance
             $matchExpr
           fun $freshSizeIdent => $innerFunctionIdent $fuelLit $freshSizeIdent $freshSizeIdent $outerParams*)
 
+/-- The combinator that picks among a size case's branches: Basalt's `backtrack` for a generator or
+    enumerator under `specimen.emitBasalt`, otherwise the one for `deriveSort`. -/
+def producerCombinator (deriveSort : DeriveSort) : CoreM Ident := do
+  let emitBasalt := Lean.Option.get (← getOptions) specimen.emitBasalt
+  let useBasalt := emitBasalt && (deriveSort matches .Generator || deriveSort matches .Enumerator)
+  return if useBasalt then basaltBacktrackFn
+    else match deriveSort with
+    | .Generator => genBacktrackFn
+    | .Enumerator => enumerateFn
+    | .Checker | .Theorem => checkerBacktrackFn
+
 /-- Like `mkConstrainedProducerTypeClassInstance` but returns the function body and metadata
     separately, for use in `mutual def` blocks.
     Returns: (matchExpr, innerParams, returnType, outerParams, instanceMetadata) -/
@@ -291,7 +302,10 @@ def mkConstrainedProducerMutualPieces
   (topLevelLocalCtx : LocalContext) (globalDefName : Name)
   (deriveSort : DeriveSort)
   (precomputedParamInfo : Option (Array (Name × Expr × TSyntax `term)) := none)
-  (requiredTypeClasses : Option (Array (Name × Nat)) := none) :
+  (requiredTypeClasses : Option (Array (Name × Nat)) := none)
+  -- Bodies for the two size cases, replacing the combinator over the producer lists
+  -- (`specimen.matchTrees`).
+  (baseBody? inductiveBody? : Option (TSyntax `term) := none) :
   TermElabM (TSyntax `command × TSyntax `command) := do
     -- Reuse the same computation as mkConstrainedProducerTypeClassInstance
     let freshSizeIdent := mkFreshAccessibleIdent topLevelLocalCtx `size
@@ -304,17 +318,17 @@ def mkConstrainedProducerMutualPieces
     let useBasalt := emitBasalt && (deriveSort matches .Generator || deriveSort matches .Enumerator)
     if useBasalt then requireBasaltImport
 
-    let combinatorFn :=
-      if useBasalt then basaltBacktrackFn
-      else match deriveSort with
-      | .Generator => genBacktrackFn
-      | .Enumerator => enumerateFn
-      | .Checker | .Theorem => checkerBacktrackFn
-
+    let combinatorFn ← producerCombinator deriveSort
+    let baseBody ← match baseBody? with
+      | some b => pure b
+      | none => `($combinatorFn $baseGenerators)
+    let inductiveBody ← match inductiveBody? with
+      | some b => pure b
+      | none => `($combinatorFn $inductiveGenerators)
     let mut sizeCaseExprs := #[]
     sizeCaseExprs := sizeCaseExprs.push (← `(Term.matchAltExpr|
-      | $(mkIdent ``Nat.zero) => $combinatorFn $baseGenerators))
-    sizeCaseExprs := sizeCaseExprs.push (← `(Term.matchAltExpr| | $(mkIdent ``Nat.succ) $freshSize' => $combinatorFn $inductiveGenerators))
+      | $(mkIdent ``Nat.zero) => $baseBody))
+    sizeCaseExprs := sizeCaseExprs.push (← `(Term.matchAltExpr| | $(mkIdent ``Nat.succ) $freshSize' => $inductiveBody))
     let sizeMatchExpr ← mkMatchExpr sizeIdent sizeCaseExprs
 
     let mut fuelCaseExprs := #[]
