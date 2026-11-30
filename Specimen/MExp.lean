@@ -8,6 +8,7 @@ import Batteries.Lean.Expr
 import Specimen.Schedules
 import Specimen.UnificationMonad
 import Specimen.Idents
+import Specimen.ModeProperty
 import Specimen.Utils
 
 namespace MExp
@@ -557,8 +558,73 @@ mutual
 
 end
 
+/-- Whether `v` occurs exactly once across `hyp`'s arguments. -/
+private def occursOnce (v : Name) (hyp : HypothesisExpr) : Bool :=
+  ((hyp.2.flatMap varsInConstructorExpr).filter (· == v)).length == 1
+
+/-- Under `specimen.preferTotal`, whether the premise `hyp`, searched for its argument `v`, has a
+    total producer (`TotalFor`). A generator then draws `v` from it. -/
+def totalPremise (v : Name) (hyp : HypothesisExpr) : TermElabM Bool := do
+  unless Lean.Option.get (← getOptions) specimen.preferTotal do return false
+  unless Lean.Option.get (← getOptions) specimen.emitTotal do return false
+  let some i := hyp.2.idxOf? (.Unknown v) | return false
+  unless occursOnce v hyp do return false
+  Specimen.hasTotalInstanceAt { inductiveName := hyp.1, outputIndices := [i], deriveSort := .Enumerator } hyp.2
+
+/-- Under `specimen.preferTotal`, for a premise `hyp` searched for several arguments `vs`: if it has a
+    total producer of their tuple, returns the variables in argument order, the tuple's type, and
+    `hyp` with each variable replaced by its projection out of the tuple variable `p`. -/
+def totalPremiseMulti (vs : List (Name × Option ConstructorExpr)) (hyp : HypothesisExpr) (p : Name) :
+    TermElabM (Option (List (Name × Option ConstructorExpr) × ConstructorExpr × HypothesisExpr)) := do
+  unless Lean.Option.get (← getOptions) specimen.preferTotal do return none
+  unless Lean.Option.get (← getOptions) specimen.emitTotal do return none
+  let mut pos : List (Nat × Name × ConstructorExpr) := []
+  for (v, ty?) in vs do
+    let some i := hyp.2.idxOf? (.Unknown v) | return none
+    unless occursOnce v hyp do return none
+    let some ty := ty? | return none
+    pos := pos ++ [(i, v, ty)]
+  pos := pos.mergeSort fun a b => a.1 ≤ b.1
+  unless ← Specimen.hasTotalInstanceAt
+      { inductiveName := hyp.1, outputIndices := pos.map (·.1), deriveSort := .Enumerator } hyp.2 do return none
+  let n := pos.length
+  -- The `k`th of the `n` components of the right-nested tuple `p`.
+  let proj (k : Nat) : ConstructorExpr := Id.run do
+    let mut e : ConstructorExpr := .Unknown p
+    for _ in [:k] do e := .FuncApp ``Prod.snd [.Hole, .Hole, e]
+    if n > 1 && k < n - 1 then e := .FuncApp ``Prod.fst [.Hole, .Hole, e]
+    return e
+  let args := hyp.2.map fun a => match a with
+    | .Unknown u => match pos.findIdx? (·.2.1 == u) with
+      | some k => proj k
+      | none => a
+    | _ => a
+  let tys := pos.map (·.2.2)
+  let tupleTy := tys.dropLast.foldr (fun t acc => .TyCtor ``Prod [t, acc]) tys.getLast!
+  return some (pos.map fun (_, v, t) => (v, some t), tupleTy, (hyp.1, args))
+
 private def nameAndConstructorExprToTypedVar (v : Name × Option ConstructorExpr) : Name × Option Expr :=
   Prod.map id (ToExpr.toExpr <$> ·) v
+
+/-- `TotalFor.run` on the predicate `fun x => hyp`. -/
+private def totalRun (x : Name) (ty : Option Expr) (hyp : HypothesisExpr) : MExp :=
+  .MApp .allExplicit (.MConst ``Specimen.TotalFor.run)
+    [.MHole, .MFun [(x, ty)] (hypothesisExprToMExp hyp), .MHole, .MHole, .MHole, .MHole, .MHole]
+
+/-- Under `specimen.preferTotal`, a generator's search of `hyp` for `varsTys` drawn from the premise's
+    total producer, run directly (no size) as a sub-generator. Returns the producer and the variables
+    it binds, or `none` if the premise has no total producer. -/
+private def totalPremiseProducer? (varsTys : List (Name × Option ConstructorExpr)) (hyp : HypothesisExpr) :
+    TermElabM (Option (MExp × List (Name × Option Expr))) := do
+  match varsTys with
+  | [] => return none
+  | [(v, ty)] =>
+    unless ← totalPremise v hyp do return none
+    return some (totalRun v (ty.map ToExpr.toExpr) hyp, varsTys.map nameAndConstructorExprToTypedVar)
+  | _ =>
+    let p := Name.mkSimple "p_total"
+    let some (vs', tupleTy, hyp') ← totalPremiseMulti varsTys hyp p | return none
+    return some (totalRun p (some (ToExpr.toExpr tupleTy)) hyp', vs'.map nameAndConstructorExprToTypedVar)
 
 /-- Compiles a `ScheduleStep` to an `MExp`.
      Note that `MExp` that is returned by this function is represented
@@ -602,6 +668,9 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
       -- should share the budget rather than getting the full allocation meant for
       -- independent dependencies.
       let fuel := if hypExpr.1 == targetInductive then sizeExpr else defFuel
+      if Lean.Option.get (← getOptions) specimen.emitBasalt && ps matches .Generator then
+        if let some (producer, vars) ← totalPremiseProducer? varsTys hypExpr then
+          return .MBind monadSort producer vars k
       let producer ← constrainedProducer ps varsTys (hypothesisExprToMExp hypExpr) fuel
       if basaltWorkers && ps matches .Enumerator then
         let (args, argTys) := List.unzip varsTys

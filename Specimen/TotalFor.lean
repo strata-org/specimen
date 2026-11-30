@@ -153,6 +153,16 @@ theorem mem_all (x : α) : x ∈ all (P := P) ↔ P x := by
   have := run_holds (P := P) (G := ListM) (· = x)
   simpa [all, Holds, LawfulHolds.Holds] using this
 
+/-- Whether some value satisfies `P`, stopping at the first. -/
+def nonempty : Bool := any (P := P) fun _ => true
+
+theorem nonempty_of {x : α} (hx : P x) : nonempty (P := P) = true :=
+  any_of x hx rfl
+
+/-- One of `P`'s values, each with the same weight. -/
+def uniform {G : Type u → Type v} [Monad G] [Backtrack G] : G α :=
+  Backtrack.backtrack ((all (P := P)).map fun x => (1, fun _ => pure x))
+
 /-- A search whose continuation also gets the proof that its value satisfies `P` (decided again),
     for a recursive call that terminates by what `P` says of the value's size. -/
 def anyD [DecidablePred P] (k : (x : α) → P x → Bool) : Bool :=
