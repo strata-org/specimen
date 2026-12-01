@@ -213,6 +213,7 @@ import SpecimenTest.TotalDirectCallTest
 import SpecimenTest.TotalFallbackClassTest
 -- match trees with Plausible emission, compared with the flat lists at runtime
 import SpecimenTest.MatchTrieFlagOffTest
+import SpecimenTest.BoundedIndexTest
 
 -- The correctness development is built from `SpecimenTest.Proofs`: it imports Mathlib, whose
 -- root-level names (`Even`, `BinaryTree`, …) clash with this suite's.
