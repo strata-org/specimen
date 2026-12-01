@@ -334,6 +334,11 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
       for (x, bi) in xs.zip bis do
         if bi.isInstImplicit && !(← x.mvarId!.isAssigned) then
           x.mvarId!.assign (← synthInstance (← instantiateMVars (← inferType x)))
+      -- A fact whose arguments the match left open matched only by unfolding both sides past them
+      -- (`x < n` is `x + 1 ≤ n`, and a leaf that ignores its budgets drops them): its proof would
+      -- keep the metavariables, so it is not this call's fact.
+      for x in xs.pop do
+        unless ← x.mvarId!.isAssigned do throwError "no"
       applied.set true
       let pf ← instantiateMVars (mkAppN f (xs.pop.push fv))
       let ty ← inferType pf

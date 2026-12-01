@@ -120,9 +120,10 @@ private def appAtSite (key : SpecKey) (siteArgs : List ConstructorExpr) :
     t := .app t mv
   return (t, args, lvls)
 
-/-- `TotalFor` of the tuple of outputs `is` of `rel` applied to `args`. Built by hand so that its
-    universe is unified with the tuple's, which `mkAppM` leaves open. -/
-private def totalForOutputs (rel : Name) (lvls : List Level) (args : Array Expr) (is : List Nat) :
+/-- `cls` (`TotalFor`, `BacktrackGenFor`, `EnumFor`) of the tuple of outputs `is` of `rel` applied to
+    `args`. Built by hand so that a universe-polymorphic class's universe is unified with the tuple's,
+    which `mkAppM` leaves open. -/
+private def classOfOutputs (cls : Name) (rel : Name) (lvls : List Level) (args : Array Expr) (is : List Nat) :
     MetaM Expr := do
   let tys ← is.toArray.mapM fun i => inferType args[i]!
   let mut ty := tys.back!
@@ -137,23 +138,59 @@ private def totalForOutputs (rel : Name) (lvls : List Level) (args : Array Expr)
     mkLambdaFVars #[p] (mkAppN (.const rel lvls) a)
   let v ← mkFreshLevelMVar
   unless ← isDefEq (← inferType ty) (mkSort (.succ v)) do throwError "not a type"
-  return mkApp2 (.const ``Specimen.TotalFor [v]) ty p
+  let nLvls := (← getConstInfo cls).levelParams.length
+  return mkApp2 (.const cls (if nLvls == 0 then [] else [v])) ty p
 
 /-- Whether `key` has a total instance: `Decidable` for a checker, `TotalFor` of its outputs for an
     enumerator. `siteArgs` are a use site's arguments; ground type arguments among them are fixed, so
     that a polymorphic relation's instance needing `DecidableEq α`, say, can be found. -/
-def hasTotalInstanceAt (key : SpecKey) (siteArgs : List ConstructorExpr) : MetaM Bool := do
-  let synthOpaque (ty : Expr) : MetaM Bool := do
+def hasTotalInstanceAt (key : SpecKey) (siteArgs : List ConstructorExpr) : MetaM Bool :=
+  match key.deriveSort with
+  | .Checker => hasClassInstanceAt ``Decidable key siteArgs
+  | .Enumerator => hasClassInstanceAt ``Specimen.TotalFor key siteArgs
+  | _ => return false
+where
+  synthOpaque (ty : Expr) : MetaM Bool := do
     let ty ← instantiateMVars ty
     withNewMCtxDepth do return (← synthInstance? ty).isSome
-  try
-    withNewMCtxDepth do
-      let (t, args, lvls) ← appAtSite key siteArgs
-      match key.deriveSort, key.outputIndices with
-      | .Checker, [] => synthOpaque (← mkAppM ``Decidable #[t])
-      | .Enumerator, is@(_ :: _) => synthOpaque (← totalForOutputs key.inductiveName lvls args is)
-      | _, _ => return false
-  catch _ => return false
+  /-- Whether `cls` has an instance at `key`'s site: `Decidable` of the premise, for no outputs, or
+      `cls` of the tuple of its outputs. -/
+  hasClassInstanceAt (cls : Name) (key : SpecKey) (siteArgs : List ConstructorExpr) : MetaM Bool := do
+    unless (← getEnv).contains cls do return false
+    try
+      withNewMCtxDepth do
+        let (_, args, lvls) ← appAtSite key siteArgs
+        let args ← args.mapM instantiateMVars
+        -- The inputs left open become local variables, not metavariables: an instance whose predicate
+        -- only unifies with the query's through an open input (`k ≤ n` against `x < ?n`) would make
+        -- resolution stuck, not fail, and so hide an instance that applies (`k < n`).
+        withOpenInputsAsLocals args key.outputIndices fun args => do
+          match key.outputIndices with
+          | [] => synthOpaque (← mkAppM cls #[mkAppN (.const key.inductiveName lvls) args])
+          | is => synthOpaque (← classOfOutputs cls key.inductiveName lvls args is)
+    catch _ => return false
+  /-- `k` with each argument that is an unassigned metavariable, other than an output, a fresh
+      local variable of its type. -/
+  withOpenInputsAsLocals (args : Array Expr) (outs : List Nat) (k : Array Expr → MetaM Bool) :
+      MetaM Bool := do
+    let rec go (i : Nat) (args : Array Expr) : MetaM Bool := do
+      if h : i < args.size then
+        let a := args[i]
+        if a.isMVar && !outs.contains i then
+          withLocalDeclD `input (← instantiateMVars (← inferType a)) fun x => go (i + 1) (args.set i x)
+        else go (i + 1) args
+      else k args
+    termination_by args.size - i
+    go 0 args
+
+/-- Whether the premise at `key`'s site, `key`'s outputs constrained by it, has a producer instance of
+    the class a Basalt derivation calls for it (`BacktrackGenFor` for a generator, `EnumFor` for an
+    enumerator): a hand-written or built-in one (`i < n`'s), or one a `TotalFor` gives. -/
+def hasProducerInstanceAt (key : SpecKey) (siteArgs : List ConstructorExpr) : MetaM Bool :=
+  match key.deriveSort, key.outputIndices with
+  | .Generator, _ :: _ => hasTotalInstanceAt.hasClassInstanceAt (Name.mkStr1 "BacktrackGenFor") key siteArgs
+  | .Enumerator, _ :: _ => hasTotalInstanceAt.hasClassInstanceAt (Name.mkStr1 "EnumFor") key siteArgs
+  | _, _ => return false
 
 /-- Whether `key` has a total instance at arbitrary arguments. -/
 def hasTotalInstance (key : SpecKey) : MetaM Bool := hasTotalInstanceAt key []

@@ -192,7 +192,8 @@ def proveCheckSoundParallel (items : Array (Name × Name)) (facts : Array Term)
 initialize specimenCheckSoundHook.set <| some fun gens checkers sounds => do
   -- the hand-written instances' laws too (`@[specimen_sound]`), for the enumerators proved with the
   -- checkers: a call of a hand-written enumerator is otherwise a value of which nothing is known
-  let tagged := (specimenSoundExt.getState (← getEnv)).toArray.filter (!sounds.contains ·)
+  let tagged := (← liftTermElabM <| relevantTaggedFacts (checkers.map (·.1) ++ gens.map (·.1))).filter
+    (!sounds.contains ·)
   let facts : Array Term := (sounds ++ tagged).map fun n =>
     ⟨mkNode ``Lean.Parser.Term.explicit #[mkAtom "@", mkIdent n]⟩
   -- A budget, so that a checker `check_hyps` cannot read in reasonable time fails rather than stalls
