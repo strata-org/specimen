@@ -1497,14 +1497,31 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
           let m ← memo.get
           unless m.contains depKey do deriveDep depKey
     -- Score. A schedule that produces through a mode that failed to derive is unusable; a failed
-    -- check is not, since the deriver falls back to its concrete instance.
+    -- check is not, since the deriver falls back to its concrete instance. Nor, against Basalt, is a
+    -- producer whose premise has a producer instance at those outputs: a premise that is not an
+    -- inductive, such as `i < n`, has no mode to derive, but may have an instance, built in
+    -- (`instBacktrackGenForNatLt`), hand-written, or from a `TotalFor`. The derived code calls a
+    -- constrained producer through its class (`MExp.constrainedProducer`), or, a generator under
+    -- `preferTotal`, draws from the `TotalFor` directly (`MExp.totalPremise`, under the same options).
     let memoState ← memo.get
-    let usesFailed := deps.any fun dep =>
-      dep.kind == DepKind.relation &&
-        match memoState[({ inductiveName := dep.inductiveName, outputIndices := dep.outputIndices,
-                           deriveSort := dep.deriveSort } : SpecKey)]? with
-        | some (.failed _) => true
-        | _ => false
+    let opts ← getOptions
+    let basalt := Lean.Option.get opts specimen.emitBasalt
+    let genTotal := basalt && Lean.Option.get opts specimen.preferTotal && Lean.Option.get opts specimen.emitTotal
+    -- As `MExp.totalPremise` asks: each drawn variable occurs once in the premise.
+    let occursOnce := fun (v : Name) (hyp : HypothesisExpr) =>
+      ((hyp.2.flatMap variablesInConstructorExpr).filter (· == v)).length == 1
+    let usesFailed ← deps.anyM fun dep => do
+      unless dep.kind == DepKind.relation do return false
+      let key : SpecKey :=
+        { inductiveName := dep.inductiveName, outputIndices := dep.outputIndices, deriveSort := dep.deriveSort }
+      match memoState[key]? with
+      | some (.failed _) =>
+        unless basalt && !dep.outputIndices.isEmpty do return true
+        if ← Specimen.hasProducerInstanceAt key dep.hypothesis.snd then return false
+        if dep.deriveSort == .Generator && genTotal && dep.outputVarNames.all (occursOnce · dep.hypothesis) then
+          return !(← Specimen.hasTotalInstanceAt { key with deriveSort := .Enumerator } dep.hypothesis.snd)
+        return true
+      | _ => return false
     if usesFailed then return bundle.worstScore
     let score ← match bundle.wholeScheduleScorer with
       | some wss => wss key memoState inputVarSet schedSteps
