@@ -75,14 +75,49 @@ derive_mutual checker (fun p n => UsesSwap p n)
 #eval [DecOpt.decOpt (Swap (1, 2) (2, 1)) 5, DecOpt.decOpt (Swap (1, 2) (1, 2)) 5].map
   fun r => match r with | .ok b => b | .error _ => true
 
-/-- info: [true, true, false] -/
+-- (an error is its own answer, so `Pos ⟨1, 0⟩`'s `false` is a refutation, not a budget run out)
+/-- info: ["true", "true", "false"] -/
 #guard_msgs in
 #eval [DecOpt.decOpt (Inner ⟨1, 2⟩) 5, DecOpt.decOpt (Pos ⟨1, 2⟩) 5, DecOpt.decOpt (Pos ⟨1, 0⟩) 5].map
-  fun r => match r with | .ok b => b | .error _ => false
+  fun r => match r with | .ok b => toString b | .error _ => "error"
 
 /-- info: [true, false] -/
 #guard_msgs in
 #eval [DecOpt.decOpt (Pick (.some 3) 3) 5, DecOpt.decOpt (Pick .none 3) 5].map
   fun r => match r with | .ok b => b | .error _ => true
+
+-- Dropping the arm leaves `TagSum`'s generator and enumerator producing `s + n`, and only it.
+#eval show IO Unit from do
+  for _ in [0:10] do
+    let m ← Plausible.Gen.run (ArbitrarySizedSuchThat.arbitrarySizedST (P := fun m => TagSum ⟨1, 2⟩ m) 5) 5
+    unless m == 3 do throw <| IO.userError s!"TagSum's generator produced {m}"
+
+/-- info: [3] -/
+#guard_msgs in
+#eval ((EnumSizedSuchThat.enumSizedST (P := fun m => TagSum ⟨1, 2⟩ m) 5).run 5).toList.filterMap
+  fun r => match r with | .ok m => some m | .error _ => none
+
+/-! The same matches under `specimen.emitBasalt`, on copies of the relations (their instances would
+otherwise sit beside the ones above). -/
+namespace FlagOn
+
+inductive Pos : Tagged → Prop where
+  | mk : ∀ s n, 0 < n → Pos ⟨s, n⟩
+
+inductive TagSum : Tagged → Nat → Prop where
+  | mk : ∀ s n, TagSum ⟨s, n⟩ (s + n)
+
+set_option specimen.emitBasalt true in
+set_option specimen.multiOutput true in
+#guard_msgs(drop info) in
+derive_mutual checker (fun t => Pos t), generator (fun t => ∃ m, TagSum t m),
+  enumerator (fun t => ∃ m, TagSum t m)
+
+/-- info: ["true", "false"] -/
+#guard_msgs in
+#eval [DecOpt.decOpt (Pos ⟨1, 2⟩) 5, DecOpt.decOpt (Pos ⟨1, 0⟩) 5].map
+  fun r => match r with | .ok b => toString b | .error _ => "error"
+
+end FlagOn
 
 end IrrefutableMatchTest
