@@ -2370,21 +2370,6 @@ def markNoncomputable (cmd : TSyntax `command) : TSyntax `command :=
   let mods := mods.setArg 4 (mkNullNode #[mkNode ``Lean.Parser.Command.noncomputable #[mkAtom "noncomputable"]])
   ⟨raw.setArg 0 mods⟩
 
-/-- Rewrites a generated `instance` command to use `scoped instance` or `local instance`
-    by patching the `attrKind` node in the syntax tree (declaration → instance → attrKind). -/
-def setInstanceVisibility (cmd : TSyntax `command) (kind : AttributeKind) : TSyntax `command :=
-  if kind == .global then cmd
-  else
-    let raw := cmd.raw
-    let instNode := raw[1]
-    let attrKindNode := instNode[0]
-    let newOptChild := match kind with
-      | .global => mkNullNode
-      | .scoped => mkNullNode #[mkNode ``Lean.Parser.Term.scoped #[mkAtom "scoped"]]
-      | .local => mkNullNode #[mkNode ``Lean.Parser.Term.local #[mkAtom "local"]]
-    let newAttrKind := attrKindNode.setArg 0 newOptChild
-    let newInstNode := instNode.setArg 0 newAttrKind
-    ⟨raw.setArg 1 newInstNode⟩
 
 /-- Deterministic, user-writable name for one derived spec's worker definition, carrying the module and
     the ambient namespace it is declared in.
@@ -2440,7 +2425,7 @@ def specimenWorkerName (indName : Name) (outIdxs : List Nat) (ds : DeriveSort)
 def compileSpecComponents (components : List (List SpecKey))
     (finalMemo : Std.HashMap SpecKey MemoEntry)
     (constraintMap : Std.HashMap SpecKey ParamConstraints := {})
-    (buildCodeMap : Bool := true)
+    (buildCodeMap : Bool := true) (attrKind : AttributeKind := .global)
     : CommandElabM (Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command))
                     × Std.HashMap SpecKey (String × String)) := do
   let reportTimers := Lean.Option.get (← getOptions) specimen.reportPhaseTimers
@@ -2519,7 +2504,7 @@ def compileSpecComponents (components : List (List SpecKey))
         | some (.done s) => some (key, gn, s)
         | _ => none
       let tT0 ← IO.monoMsNow
-      Specimen.DeriveTotal.deriveTotals comp compSiblings
+      Specimen.DeriveTotal.deriveTotals comp compSiblings attrKind
       if reportTimers then
         timerLog s!"  totals {comp.toList.map fun (k, _, _) => s!"{k.inductiveName.getString!}{k.outputIndices}"}: {(← IO.monoMsNow) - tT0} ms"
     -- Each spec's code in a task of its own (`specimen.parallelCodegen`), started now that the
@@ -3181,7 +3166,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
         -- The pretty-printed code map is only consumed by the rich widget; skip it otherwise.
         let richOutput := Lean.Option.get (← getOptions) specimen.richOutput
         let (compiledComponents, compiledCodeMap) ←
-          compileSpecComponents components finalMemo constraintMap (buildCodeMap := richOutput)
+          compileSpecComponents components finalMemo constraintMap (buildCodeMap := richOutput) attrKind
         let tCodegen ← IO.monoMsNow
         -- Build HTML output using ProofWidgets (controlled by specimen.richOutput)
         let mkSpan (style : Json) (text : String) : Html :=

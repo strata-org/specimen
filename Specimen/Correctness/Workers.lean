@@ -25,13 +25,15 @@ def resolveWorker (sort : String) (rel : Name) (is : List Nat) (ns? : Option Nam
   let mainMod ← getMainModule
   let env ← getEnv
   let ws := if total then totalWorkers env else derivedWorkers env
+  -- The namespace a worker is declared in: a total worker is `W.dec` or `W.run` for a fuelled `W`.
+  let declNs (w : Name) : Name := if total then w.getPrefix.getPrefix else w.getPrefix
   let all : Array (Name × WorkerInfo) := ws.filter fun (_, i) =>
     i.sort == sort' && i.rel == rel && i.outs == is
   let visible : Array (Name × WorkerInfo) := match ns? with
-    | some ns => all.filter fun (w, _) => w.getPrefix == ns
+    | some ns => all.filter fun (w, _) => declNs w == ns
     | none => all.filter fun (_, i) => i.visibility.visibleIn currNs opened mainMod
-  let wheres := all.toList.map fun (w, _) => w.getPrefix
-  match visible.toList, (visible.filter fun (w, _) => w.getPrefix == currNs).toList with
+  let wheres := all.toList.map fun (w, _) => declNs w
+  match visible.toList, (visible.filter fun (w, _) => declNs w == currNs).toList with
   | [(w, _)], _ => return w
   | _, [(w, _)] => return w
   | [], _ =>
@@ -39,7 +41,7 @@ def resolveWorker (sort : String) (rel : Name) (is : List Nat) (ns? : Option Nam
     else throwError "no derived {sort} worker for {rel} at outputs {is} is visible here; there are \
       ones declared in {wheres}: open one's namespace, or name it, `worker% (ns := N) …`"
   | ws, _ => throwError "several derived {sort} workers for {rel} at outputs {is} are visible here, \
-      declared in {ws.map fun (w, _) => w.getPrefix}: name one, `worker% (ns := N) …`"
+      declared in {ws.map fun (w, _) => declNs w}: name one, `worker% (ns := N) …`"
 
 syntax workerSort := &"gen" <|> &"enum" <|> &"check" <|> &"total"
 /-- `(ns := N)`: the worker declared in namespace `N`. -/

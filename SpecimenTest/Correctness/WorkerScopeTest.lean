@@ -54,3 +54,22 @@ open WorkerScope.A in
 example : True := by
   have _ := (worker% gen WorkerScope.Even [0] (G := SGen))
   trivial
+
+/-! A total worker (`W.dec` for the fuelled `W`) is named by `W`'s namespace, and visible as the
+derivation that made it is. -/
+namespace WorkerScope.T
+set_option specimen.emitTotal true in
+scoped derive_mutual checker (fun n => WorkerScope.Even n)
+end WorkerScope.T
+
+def pickedTotal (ns? : Option Name := none) : MetaM (Option Name) := do
+  try return some (← Specimen.resolveWorker "total" `WorkerScope.Even [] ns?)
+  catch _ => return none
+
+-- not visible outside `T`, but found by naming `T`
+#eval show MetaM Unit from do
+  guard ((← pickedTotal) == none)
+  guard ((← pickedTotal (some `WorkerScope.T)).isSome)
+
+open WorkerScope.T in
+#eval show MetaM Unit from do guard ((← pickedTotal).isSome)

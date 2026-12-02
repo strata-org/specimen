@@ -6,6 +6,22 @@ sort, is known without reading it off the worker's name. -/
 
 open Lean
 
+/-- Rewrites a generated `instance` command to use `scoped instance` or `local instance`
+    by patching the `attrKind` node in the syntax tree (declaration → instance → attrKind). -/
+def setInstanceVisibility (cmd : TSyntax `command) (kind : AttributeKind) : TSyntax `command :=
+  if kind == .global then cmd
+  else
+    let raw := cmd.raw
+    let instNode := raw[1]
+    let attrKindNode := instNode[0]
+    let newOptChild := match kind with
+      | .global => mkNullNode
+      | .scoped => mkNullNode #[mkNode ``Lean.Parser.Term.scoped #[mkAtom "scoped"]]
+      | .local => mkNullNode #[mkNode ``Lean.Parser.Term.local #[mkAtom "local"]]
+    let newAttrKind := attrKindNode.setArg 0 newOptChild
+    let newInstNode := instNode.setArg 0 newAttrKind
+    ⟨raw.setArg 1 newInstNode⟩
+
 namespace Specimen
 
 /-- Where a derived worker's instance is visible: everywhere, where a namespace is current or open (a
