@@ -1,8 +1,9 @@
 import SpecimenTest.Correctness.Suite.Prelude
 
 /-! Match trees (`specimen.matchTrees`), each worker proved sound and complete: a split deeper than a
-recursive rule's pattern (`IPT`), a structure's constructor (`KVT`), a rule matching an input the tree
-already took apart (`LCR`), and rules differing only in an enumeration's value (`EA`). -/
+recursive rule's pattern (`IPT`), a structure's constructor (`KVT`, which the tree does not split
+below the root, `trieNoStructures`, so its rules keep their flat lists), a rule matching an input the
+tree already took apart (`LCR`), and rules differing only in an enumeration's value (`EA`). -/
 
 open Basalt Specimen.Correctness
 set_option specimen.autoDeriveDeps true
@@ -63,10 +64,15 @@ set_option specimen.emitComplete true in
 derive_mutual generator (fun m b k => ∃ ps, Out m b k ps)
 end EA
 
-/-! Every law axiom-clean. -/
+/-! Every worker has the laws its derivation asked for, and every law is axiom-clean. -/
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
+  for ns in [`IPT, `KVT, `LCR, `EA] do
+    let ws := (Specimen.derivedWorkers env).filterMap fun (w, _) => if ns.isPrefixOf w then some w else none
+    if ws.isEmpty then throwError "{ns}: no derived workers"
+    let missing := missingLaws env ws false ++ missingLaws env ws true
+    unless missing.isEmpty do throwError "{ns}: laws missing: {missing}"
   let laws := env.constants.toList.filterMap fun (n, _) =>
     if [`IPT, `KVT, `LCR, `EA].any (·.isPrefixOf n) &&
       ["sound", "complete", "checkSound"].contains n.getString! then some n else none
