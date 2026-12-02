@@ -51,12 +51,22 @@ instance : Scorable InversionAwareScore where
   worst := { base := Scorable.worst, inversion := 100 }
   badness s := Scorable.badness s.base
 
+/-- A call of another mode of the relation being derived, with its full argument list. The mode's own
+recursion (`Rec`) is never handed a value at an output: its arguments are only its inputs. `Rec` and
+`MutRec` name a worker, not a relation, so they are told apart by constructor, not by name. -/
+private def otherModeCall (key : SpecKey) : Source → Option (List ConstructorExpr)
+  | .NonRec (relName, args) => if relName == key.inductiveName then some args else none
+  | _ => none
+
+/-- Whether `src` calls the relation being derived: its own recursion, or another mode of it. -/
+private def isSelfCall (key : SpecKey) : Source → Bool
+  | .Rec .. => true
+  | .NonRec (relName, _) => relName == key.inductiveName
+  | .MutRec .. => false
+
 /-- The inversions of a generator schedule (see the module docstring). -/
 def inversionOf (key : SpecKey) (steps : List ScheduleStep) : Nat := Id.run do
   if key.deriveSort != .Generator then return 0
-  let selfCall (src : Source) : Option (List ConstructorExpr) := match src with
-    | .NonRec (relName, args) => if relName == key.inductiveName then some args else none
-    | .Rec n args | .MutRec n args => if n == key.inductiveName then some args else none
   let mut produced : Std.HashSet Name := {}
   let mut fromSelf : Std.HashSet Name := {}
   let mut inversion := 0
@@ -65,7 +75,7 @@ def inversionOf (key : SpecKey) (steps : List ScheduleStep) : Nat := Id.run do
       | .SuchThat _ src _ => some src | .Check src _ => some src | _ => none
     if let some src := src? then
       -- handed to a call of this relation at an argument this mode outputs
-      if let some args := selfCall src then
+      if let some args := otherModeCall key src then
         for p in key.outputIndices do
           match args[p]? with
           | some (.Unknown v) =>
@@ -81,7 +91,7 @@ def inversionOf (key : SpecKey) (steps : List ScheduleStep) : Nat := Id.run do
     | .SuchThat outputs src _ =>
       for (n, _) in outputs do
         produced := produced.insert n
-        if (selfCall src).isSome then fromSelf := fromSelf.insert n
+        if isSelfCall key src then fromSelf := fromSelf.insert n
     | _ => pure ()
   return inversion
 
@@ -169,11 +179,8 @@ def InversionState.push (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry) (
     | .SuchThat _ src _ => some src | .Check src _ => some src | _ => none
   -- inversions (see `inversionOf`), before the step's outputs are produced
   if key.deriveSort == .Generator then
-    let selfCall (src : Source) : Option (List ConstructorExpr) := match src with
-      | .NonRec (relName, args) => if relName == key.inductiveName then some args else none
-      | .Rec n args | .MutRec n args => if n == key.inductiveName then some args else none
     if let some src := src? then
-      if let some args := selfCall src then
+      if let some args := otherModeCall key src then
         for p in key.outputIndices do
           match args[p]? with
           | some (.Unknown v) =>
@@ -184,7 +191,7 @@ def InversionState.push (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry) (
         if (args.flatMap varsInConstructorExpr).any (fun v => st.produced.contains v && !st.fromSelf.contains v) then
           st := { st with inversion := st.inversion + 1 }
     if let .SuchThat outputs src _ := step then
-      if (selfCall src).isSome then
+      if isSelfCall key src then
         st := { st with fromSelf := outputs.foldl (fun s (n, _) => s.insert n) st.fromSelf }
   -- selectivity
   match step with
