@@ -7,6 +7,8 @@
 import Specimen.Correctness.GenInterpSPMF
 import Specimen.Correctness.LeafSPMF
 import Specimen.Correctness.EvGenSPMF
+-- Expectations over a generator's successes at `SGen`
+import Specimen.Correctness.GenExpectSPMF
 -- The derived STLC producers proved sound and complete, directly against the emitted code
 -- (each runs its own `derive_mutual`, namespaced so flag-on builds cannot collide)
 import SpecimenTest.Correctness.StlcMeasures
