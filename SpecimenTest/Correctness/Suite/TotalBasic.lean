@@ -225,6 +225,9 @@ inductive IsSquare : Nat → Prop where
 
 derive_mutual checker (fun n => IsSquare n)
 
+-- The fuelled checker still answers; there is no total worker for it (checked below, with the laws).
+#guard match DecOpt.decOpt (IsSquare 9) 20 with | .ok true => true | _ => false
+
 /-! Recursion through a search's value: a node is checked through a sorted copy of its children.
     This terminates because sorting does not grow a list, by an inferred size summary of `SrtT`. -/
 mutual
@@ -265,6 +268,28 @@ derive_mutual checker (fun t => Good t), checker (fun l => GoodAll l)
 
 end Suite.TotalBasic
 
+/-! A `scoped derive_mutual`'s total instance is scoped too. -/
+namespace Suite.TotalScoped
+
+inductive Pos : Nat → Prop where
+  | mk (n : Nat) : Pos (n + 1)
+
+scoped derive_mutual checker (fun n => Pos n)
+
+#guard decide (Pos 3) && !decide (Pos 0)
+
+end Suite.TotalScoped
+
+open Lean Meta Elab Command in
+run_cmd do
+  let env ← getEnv
+  let some (_, i) := (Specimen.totalWorkers env).find? (·.2.rel == ``Suite.TotalScoped.Pos)
+    | throwError "no total worker for Pos"
+  unless i.visibility == .scoped `Suite.TotalScoped do throwError "Pos's total worker is {repr i.visibility}"
+  if (← liftTermElabM <| synthInstance? (mkApp (mkConst ``Decidable) (mkApp (mkConst ``Suite.TotalScoped.Pos)
+      (mkNatLit 3)))).isSome then
+    throwError "Pos's total instance is visible outside its namespace"
+
 /-! Every law is axiom-clean, and there is one per total worker. -/
 open Lean Elab Command in
 run_cmd do
@@ -272,7 +297,11 @@ run_cmd do
   let laws := env.constants.toList.filterMap fun (n, _) =>
     if n.getPrefix.getPrefix == `Suite.TotalBasic && (n.getString! == "dec_iff" || n.getString! == "run_holds")
     then some n else none
-  unless laws.length ≥ 18 do throwError "expected at least 18 laws, got {laws}"
+  let totals := (Specimen.totalWorkers env).filter (·.1.getPrefix.getPrefix == `Suite.TotalBasic)
+  unless laws.length == totals.size && totals.size ≥ 18 do
+    throwError "expected one law per total worker, got {laws.length} laws for {totals.map (·.1)}"
+  if totals.any (·.2.rel == ``Suite.TotalBasic.IsSquare) then
+    throwError "IsSquare has a total worker, though its premise's variable is not determined"
   for n in laws do
     let axs ← Lean.collectAxioms n
     unless axs.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice]) do
