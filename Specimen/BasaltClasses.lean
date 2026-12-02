@@ -83,7 +83,8 @@ of weight. -/
 class ArbitrarySized (α : Type) where
   arbitrarySized : ∀ {G : Type → Type} [Gen G] [Specimen.Pick G], Nat → G α
 
-/-- An unfueled generator ignores the fuel. Low priority, so an instance that uses it wins. -/
+/-- An unfueled generator ignores the fuel. Low priority, so an instance that uses it wins. It may
+have infinitely many values at a size (a geometric `Nat`, say), so it is not `SizeBounded`. -/
 instance (priority := low) [Arbitrary α] : ArbitrarySized α where
   arbitrarySized _ := Arbitrary.arbitrary
 
@@ -188,6 +189,27 @@ instance [ArbitrarySized α] : ArbitrarySized (List α) where
 
 instance : ArbitrarySized String where
   arbitrarySized n := do pure (String.ofList (← ArbitrarySized.arbitrarySized (α := List Char) n))
+
+/-- Marks an `ArbitrarySized α` instance that keeps the class's promise: finitely many values at each
+size, so its reading at `Specimen.Finite` is defined at every size. An enumeration reads an
+`ArbitrarySized` instance only when it is marked (`Specimen.BasaltBridge`'s `Enum` instance). The
+size-ignoring instance from `Arbitrary` is not marked: its reading can be undefined, and an
+enumeration has no way to say so. -/
+class SizeBounded (α : Type) [ArbitrarySized α] : Prop
+
+instance : SizeBounded Nat := ⟨⟩
+instance : SizeBounded Bool := ⟨⟩
+instance : SizeBounded Unit := ⟨⟩
+instance : SizeBounded (Fin (n + 1)) := ⟨⟩
+instance : SizeBounded Int := ⟨⟩
+instance : SizeBounded Char := ⟨⟩
+instance [ArbitrarySized α] [SizeBounded α] : SizeBounded (Option α) := ⟨⟩
+instance [ArbitrarySized α] [SizeBounded α] [ArbitrarySized β] [SizeBounded β] :
+    SizeBounded (α × β) := ⟨⟩
+instance [ArbitrarySized α] [SizeBounded α] [ArbitrarySized β] [SizeBounded β] :
+    SizeBounded (α ⊕ β) := ⟨⟩
+instance [ArbitrarySized α] [SizeBounded α] : SizeBounded (List α) := ⟨⟩
+instance : SizeBounded String := ⟨⟩
 
 end Basalt
 

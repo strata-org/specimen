@@ -60,27 +60,34 @@ rather than emitting a call to an instance that cannot exist. -/
 private def mentionsTy (tyName : Name) (e : Expr) : Bool :=
   (e.find? fun s => match s with | .const n _ => n == tyName | _ => false).isSome
 
-/-- The generator to use for one constructor field. `recCall` is the recursive generator applied to
-the decremented fuel; `fuelIdent` is the decremented fuel itself, for a fueled sibling. -/
+/-- The generator to use for one constructor field, and whether it is size-bounded
+(`Basalt.SizeBounded`). `recCall` is the recursive generator applied to the decremented fuel;
+`fuelIdent` is the decremented fuel itself, for a fueled sibling. -/
 private def fieldGenerator (tyName : Name) (recCall fuelTerm : TSyntax `term) (fieldTy : Expr) :
-    TermElabM (TSyntax `term) := do
+    TermElabM (TSyntax `term × Bool) := do
   if isDirectRec tyName fieldTy then
-    return recCall
+    return (recCall, true)
   if mentionsTy tyName fieldTy then
     throwError "deriving Basalt.ArbitrarySized: nested occurrence of {tyName} in a field of type \
       {fieldTy} is not supported"
   -- A field whose type is one of the datatype's *parameters* is a free variable here, and the only
   -- generator available for it is the `[Basalt.ArbitrarySized α]` binder this handler emits — an
   -- instance search would find nothing and wrongly fall through to the unfueled class.
+  -- It is bounded given the `[Basalt.SizeBounded α]` binder the marker's instance takes.
   if fieldTy.isFVar then
-    return ← `(Basalt.ArbitrarySized.arbitrarySized (α := $(← PrettyPrinter.delab fieldTy)) $fuelTerm)
+    return (← `(Basalt.ArbitrarySized.arbitrarySized (α := $(← PrettyPrinter.delab fieldTy)) $fuelTerm),
+      true)
   -- Prefer a fueled sibling when one exists, so a datatype built from other recursive datatypes
   -- stays bounded; fall back to the unfueled class.
   let fueledTy ← mkAppM `Basalt.ArbitrarySized #[fieldTy]
-  if (← Meta.synthInstance? fueledTy).isSome then
-    `(Basalt.ArbitrarySized.arbitrarySized (α := $(← PrettyPrinter.delab fieldTy)) $fuelTerm)
+  if let some fueledInst ← Meta.synthInstance? fueledTy then
+    -- Marked for the instance this field is drawn from.
+    let boundedTy := mkApp2 (mkConst `Basalt.SizeBounded) fieldTy fueledInst
+    let bounded := (← Meta.synthInstance? boundedTy).isSome
+    return (← `(Basalt.ArbitrarySized.arbitrarySized (α := $(← PrettyPrinter.delab fieldTy)) $fuelTerm),
+      bounded)
   else
-    `(Basalt.Arbitrary.arbitrary (α := $(← PrettyPrinter.delab fieldTy)))
+    return (← `(Basalt.Arbitrary.arbitrary (α := $(← PrettyPrinter.delab fieldTy))), false)
 
 /-- Builds `g₀ >>= fun x₀ => … >>= fun xₙ => pure (Ctor x₀ … xₙ)`.
 
@@ -119,15 +126,16 @@ private def deriveOne (tyName : Name) : CommandElabM Unit := do
   -- mentioned it would not elaborate. This bites as soon as a non-recursive constructor has a field
   -- needing a fueled generator — a parameter-typed field, for instance.
   let buildCtors (fuelTerm : TSyntax `term) :
-      CommandElabM (Array (TSyntax `term) × Array (TSyntax `term)) := do
+      CommandElabM (Array (TSyntax `term) × Array (TSyntax `term) × Bool) := do
     -- No explicit `(G := …)` on the recursive call: it sits where the expected type is `G T`, so
     -- unification fixes the generator monad, and the binder is not addressable by name there.
     let recCall ← liftTermElabM `($genIdent $fuelTerm)
     let mut nonRec : Array (TSyntax `term) := #[]
     let mut allCtors : Array (TSyntax `term) := #[]
+    let mut allBounded := true
     for ctorName in info.ctors do
       let ctorInfo ← getConstInfoCtor ctorName
-      let (gen, isRec) ← liftTermElabM <|
+      let (gen, isRec, bounded) ← liftTermElabM <|
         Meta.forallTelescopeReducing ctorInfo.type fun allFvars _ => do
           -- A constructor's telescope begins with the datatype's *parameters*
           -- (`Box.mk : (α : Type) → α → Box α`), which are not fields. Without dropping them the
@@ -135,6 +143,7 @@ private def deriveOne (tyName : Name) : CommandElabM Unit := do
           let fvars := allFvars.extract info.numParams allFvars.size
           let mut gens : Array (TSyntax `term) := #[]
           let mut anyRec := false
+          let mut bounded := true
           for fv in fvars do
             let fieldTy ← Meta.inferType fv
             -- A field whose type mentions an *earlier field* of the same constructor cannot be
@@ -149,15 +158,18 @@ private def deriveOne (tyName : Name) : CommandElabM Unit := do
                 type {fieldTy}, which depends on an earlier field of the same constructor. \
                 Dependent fields are not supported; write the instance by hand."
             if isDirectRec tyName fieldTy then anyRec := true
-            gens := gens.push (← fieldGenerator tyName recCall fuelTerm fieldTy)
-          pure (← mkCtorGenerator ctorName gens, anyRec)
+            let (g, b) ← fieldGenerator tyName recCall fuelTerm fieldTy
+            gens := gens.push g
+            bounded := bounded && b
+          pure (← mkCtorGenerator ctorName gens, anyRec, bounded)
       allCtors := allCtors.push gen
+      allBounded := allBounded && bounded
       unless isRec do nonRec := nonRec.push gen
-    pure (nonRec, allCtors)
+    pure (nonRec, allCtors, allBounded)
 
   -- Zero branch: only non-recursive constructors, and any fueled field gets zero fuel.
-  let (nonRecZero, _) ← buildCtors (← liftTermElabM `(Nat.zero))
-  let (_, allSucc) ← buildCtors fuelN
+  let (nonRecZero, _, _) ← buildCtors (← liftTermElabM `(Nat.zero))
+  let (_, allSucc, bounded) ← buildCtors fuelN
 
   if nonRecZero.isEmpty then
     throwError "deriving Basalt.ArbitrarySized: {tyName} has no non-recursive constructor, so no \
@@ -182,6 +194,13 @@ private def deriveOne (tyName : Name) : CommandElabM Unit := do
   elabCommand (← `(command|
     instance $paramBinders:bracketedBinder* : Basalt.ArbitrarySized $tyIdent where
       arbitrarySized := $genIdent))
+  -- Each constructor's fields are drawn from bounded generators, and the recursion spends the size,
+  -- so the instance has finitely many values at each size.
+  if bounded then
+    let markerBinders ← liftTermElabM <|
+      mkTypeClassInstanceBinders paramNames #[`Basalt.ArbitrarySized, `Basalt.SizeBounded]
+    elabCommand (← `(command|
+      instance $markerBinders:bracketedBinder* : Basalt.SizeBounded $tyIdent := ⟨⟩))
 
 /-- `deriving` handler, so `deriving instance Basalt.ArbitrarySized for T` and a `deriving` clause
 on the datatype both work. -/
