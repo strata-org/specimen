@@ -18,13 +18,20 @@ cached build (`lake exe cache get`; `lake update` runs it) and is loaded only by
 | Enumerator | every enumerated `x` satisfies `R x` | every `x` with `R x` is enumerated at some budget |
 | Generator | every `x` in the support satisfies `R x` | every `x` with `R x` is in the support at some budget |
 
-twice over, at two levels:
+The checker statements are about the worker, its fuel free. The `DecOpt` instance fixes the fuel at
+`specimen.fuel` (10000 by default), so an input that needs more (a sorted list of 10001 elements, say)
+is answered with an error, never with `true`.
 
-1. **Generically**, for any relation reflected as data (`RelSpec`), through a verified interpreter —
-   correctness lives once, inherited by every relation.
-2. **For the emitted code itself**, on concrete relations: the definitions `derive_checker` /
-   `derive_mutual` actually emit, proved either by direct decomposition or by a *bridge* equating the
-   emitted definition with the generic interpreter at a reconstructed step.
+These are proved at two levels:
+
+1. **Generically**, through verified interpreters: a producer as the iteration of a one-level step,
+   proved once for every step that meets the step's laws. (`RelSpec` reflects a relation's rules as
+   data; so far only `Ev`'s adequacy goes through it.)
+2. **For derived code, on concrete relations**: the definitions `derive_checker` / `derive_mutual`
+   emit for `Sorted`'s checker and STLC's `typing` and `lookup` generators, proved by hand, by direct
+   decomposition or by a *bridge* equating the emitted definition with the interpreter at a
+   reconstructed step. They are examples: nothing at this level covers a derivation in general, or the
+   derived enumerators.
 
 ## How the proofs are built
 

@@ -44,8 +44,8 @@ the bridge is through `genRelB`, not `genRelFam` (which keeps its generic theory
 * `typing_emitted_complete_depth` — the closed-form corollary via `budget_lt_sizeMeasure`.
 
 The completeness side conditions come out identical to the ones `StlcCompleteness.lean` derives by
-hand, which is the cross-check that the generic route computes the *right* budgets rather than merely
-sufficient ones.
+hand. Both are stated with `StlcMeasures`' measures, so this checks the bridge against the hand proof;
+it does not show the budgets are tight (`budget` is an upper bound).
 -/
 
 open Plausible Basalt Specimen.Correctness
@@ -153,8 +153,9 @@ theorem typ_bridge (iS : Nat) :
 /-- The specification: a produced term is well typed at the input context and type. -/
 def typSpec : (List type × type) → term → Prop := fun i e => typing i.1 e i.2
 
-/-- Soundness of the *external* `lookup` sub-producer, as a hypothesis.
-`DerivedGeneratorViaInterp.lean` discharges exactly this statement for its own derivation. -/
+/-- Soundness of the *external* `lookup` sub-producer, as a hypothesis, which nothing here discharges.
+`DerivedGeneratorViaInterp.lean` proves the like of it for the `lookup` worker its own derivation
+emits, not for this instance. -/
 def LookupSound (iS : Nat) : Prop :=
   ∀ (Γ : List type) (τ : type) (x : Nat),
     Produces (BacktrackGenFor.gen (α := Nat) (P := fun x => lookup Γ x τ) (G := SGen) iS) x →
