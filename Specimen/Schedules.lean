@@ -728,6 +728,16 @@ initialize memoCycleRoots : IO.Ref (Std.HashSet SpecKey) ← IO.mkRef {}
 /-- When set, scorers read every provisional entry optimistically (a bound on completions). -/
 initialize memoBoundMode : IO.Ref Bool ← IO.mkRef false
 
+/-- Forget every derivation's provenance. The refs outlive a command (and the language server's
+re-elaboration), so each fresh memo starts with this: provenance read from another command's memo would
+flag this one's entries provisional, and `cycleFixpoint` would re-derive the other command's keys. -/
+def resetMemoProvenance : IO Unit := do
+  memoInProgressDepth.set {}
+  memoDepth.set 0
+  memoLowestProvisionalRead.set 1000000000
+  memoCycleLow.set {}
+  memoCycleRoots.set {}
+
 /-- Record a read of `key`'s entry; `true` if it is provisional (in progress or cycle-dependent). -/
 def recordMemoRead (memo : Std.HashMap SpecKey MemoEntry) (key : SpecKey) : IO Bool := do
   match memo[key]? with
