@@ -61,6 +61,17 @@ derive_mutual checker (fun o n => Pick o n)
 #eval [DecOpt.decOpt (Pick (.some 3) 3) 5, DecOpt.decOpt (Pick .none 3) 5].map
   fun r => match r with | .ok b => b | .error _ => true
 
+/-- A pair at a concrete type: its pattern `@Prod.mk Nat Nat a b` carries the type arguments, which
+match every value too. -/
+inductive Swap : Nat × Nat → Nat × Nat → Prop where
+  | mk (a b : Nat) : Swap (a, b) (b, a)
+
+inductive UsesSwap : Nat × Nat → Nat → Prop where
+  | mk (p : Nat × Nat) (a b : Nat) : Swap p (a, b) → UsesSwap p (a + b)
+
+derive_mutual generator (fun p => ∃ n, UsesSwap p n)
+derive_mutual checker (fun p n => UsesSwap p n)
+
 end IrrefutableMatchTest
 
 
