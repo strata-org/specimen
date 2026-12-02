@@ -2622,6 +2622,10 @@ def elabDeriveMutual : CommandElab := fun stx => do
       let autoDerive := Lean.Option.get (← getOptions) specimen.autoDeriveDeps
       if autoDerive then
         let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
+        (resetMemoProvenance : IO Unit)
+        -- Its key is the weight's syntax, not the definitions it unfolds, which the language server
+        -- can change between elaborations of a command: kept within a command only.
+        (weightFoldCache.set {} : IO Unit)
         let tStart ← IO.monoMsNow
         -- Recursively derive schedules for all user specs (populates memo with all deps)
         for (indName, outIdxs, _, ds) in specMeta do
