@@ -12,12 +12,6 @@ import Specimen.Basalt
 
 open Plausible
 
--- In a namespace of its own so its name cannot clash with another module's derivation of the same
--- instance; the instance itself is still global.
-namespace ScopedInstanceTest
-deriving instance Arbitrary for BinaryTree
-end ScopedInstanceTest
-
 namespace Strategy.A
 
 set_option specimen.autoDeriveDeps true in

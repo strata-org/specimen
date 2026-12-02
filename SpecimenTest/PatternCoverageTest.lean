@@ -433,6 +433,9 @@ info: === Strategy comparison for IsSorted (checker) ===
   output := output ++ "\n=== Strategy comparison for IsBST (checker) ===\n"
   for bundle in bundles do
     output := output ++ (← testStrategy ``IsBST [] bundle) ++ "\n"
+  -- `MyTyping`'s `tvar` is one step under `specimen.multiOutput` (on by default): `HasType` produces
+  -- `Γ`, `x` and `τ` together, so `length := 1, unconstrained := 0`. With it off, `x` and `τ` are drawn
+  -- and `HasType` produces `Γ`: `length := 3, unconstrained := 2`, what this snapshot pinned before.
   output := output ++ "\n=== Strategy comparison for Typing (output type) ===\n"
   for bundle in bundles do
     output := output ++ (← testStrategy ``MyTyping [0, 1 , 2] bundle) ++ "\n"
@@ -467,7 +470,9 @@ set_option specimen.scoreType "Scoring.DensityScore" in
 -- End-to-end: derive_mutual integration
 ----------------------------------------------
 
--- Tests: the full derivation pipeline produces a working generator instance.
+-- Tests: the full derivation pipeline produces a working generator instance, under the default scorer
+-- rather than the `DefaultScore` the snapshots above use.
+set_option specimen.scoreType "Scoring.BudgetAwareScore"
 deriving instance Plausible.Arbitrary for MyTy
 deriving instance DecidableEq for MyTy
 -- The Basalt counterpart, for `specimen.emitBasalt`.
