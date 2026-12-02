@@ -67,6 +67,18 @@ register_option specimen.emitSound : Bool := {
   descr := "prove derived generators sound for their relations (needs Specimen.Correctness.SoundOf)"
 }
 
+register_option specimen.warnUnprovedLaws : Bool := {
+  defValue := false
+  descr := "a law that specimen.emitSound or specimen.emitComplete asked for and whose proof fails is a \
+    warning rather than an error (the derivation's workers are declared either way)"
+}
+
+/-- Report a law that was asked for and not proved: an error, so the derivation fails, unless
+`specimen.warnUnprovedLaws`. -/
+def logUnprovedLaw {m : Type → Type} [Monad m] [MonadLog m] [AddMessageContext m] [MonadOptions m]
+    (msg : MessageData) : m Unit := do
+  if specimen.warnUnprovedLaws.get (← getOptions) then logWarning msg else logError msg
+
 /-- When true, `derive_mutual` reports each derived producer rule's rejection points: the checks,
     matches and required output shapes that can fail on a value the rule drew
     (`Specimen.Rejections`). -/
