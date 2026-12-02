@@ -186,6 +186,17 @@ def guardProof? (c : Expr) : TacticM (Option Term) := do
           #[ne.getArg! 0, p, ne.getArg! 2, ← instantiateMVars x, d.toExpr]
         return some (← Term.exprToSyntax pf)
       s.restore
+    -- a premise pinning its value (`x = c`): `c` is a witness, by `rfl`; the branch's hypothesis
+    -- stating it is gone once `subst_vars` has run
+    let x ← mkFreshExprMVar (ne.getArg! 0)
+    let px ← whnfR (p.beta #[x])
+    if px.isAppOfArity ``Eq 3 then
+      let s ← saveState
+      if ← isDefEq (px.getArg! 1) (px.getArg! 2) then
+        let pf ← mkAppOptM ``Specimen.TotalFor.nonempty_of
+          #[ne.getArg! 0, p, ne.getArg! 2, ← instantiateMVars x, ← mkEqRefl (← instantiateMVars (px.getArg! 1))]
+        return some (← Term.exprToSyntax pf)
+      s.restore
     return none
   unless ← isProp c do return none
   for d in ← getLCtx do
