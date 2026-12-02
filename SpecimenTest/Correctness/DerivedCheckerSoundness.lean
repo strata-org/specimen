@@ -248,10 +248,9 @@ theorem instDecOptSorted_decisive (fuel i sz : Nat) (xs : List Nat)
   rw [aux_dec_eq]
   exact decRelS_decisive (sortedStep_decisive i) fuel i sz xs hf hs
 
--- Pinned: all four directions, so a refactor cannot silently add an axiom. The two that use
--- `Classical.choice` are exactly the two that go through `checkerBacktrack`'s `ok false`
--- characterisation (soundness) or its `isOk` lemma (decisiveness); the two one-directional
--- implications need only `propext`/`Quot.sound`.
+-- Pinned: all four directions, so a refactor cannot silently add an axiom. Soundness and
+-- decisiveness use `Classical.choice`; completeness and refutation, the one that goes through
+-- `checkerBacktrack`'s `ok false` characterisation, need only `propext`/`Quot.sound`.
 /-- info: 'instDecOptSorted_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms instDecOptSorted_sound

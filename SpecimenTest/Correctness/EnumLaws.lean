@@ -24,6 +24,10 @@ open Basalt Specimen ArbNat ArbList BST
 
 namespace EnumLawTest
 
+/- `IsEnumerated` and `IsWeighed` hold of a run only where it is defined (`y ≠ .undef → …`). The
+unbounded generators' runs at `Finite` (`Nat.arbitrary`, `List.arbitrary`, `genType`) are undefined, so
+for them these six pin only that `walk fixpoint` closes the goal; what they say is in the `Cost` laws
+below, and in `genBST`'s, whose example states its run's definedness as a hypothesis. -/
 theorem nat_enumerated : IsEnumerated Nat.arbitrary := ⟨by walk fixpoint⟩
 theorem bst_enumerated : IsEnumerated (Tree.genBST lo hi) := ⟨by walk fixpoint⟩
 theorem genType_enumerated : IsEnumerated STLC.genType := ⟨by walk fixpoint⟩

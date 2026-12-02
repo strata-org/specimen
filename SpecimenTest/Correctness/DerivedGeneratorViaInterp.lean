@@ -48,8 +48,8 @@ where each earns its keep:
    to state them and every case split over the pool has to dismiss them.
 3. **The measure pair.** `lkPhi`/`lkSigma` unfold to exactly `x < fuel` and `x < sz` — the same two
    side conditions the hand-rolled `lookup_gen_complete` in `StlcCompleteness.lean` arrived at
-   independently. That agreement is the cross-check that the generic route computes the right budgets
-   rather than merely a sufficient one.
+   independently. Both use `StlcMeasures`' measures, so the agreement checks the bridge against the
+   hand proof; it does not show the budgets are tight.
 -/
 
 open Plausible Basalt Specimen.Correctness
