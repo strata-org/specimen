@@ -1578,9 +1578,11 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
   let prefixSearch := specimen.prefixSearch.get (← getOptions)
   if !pinned && prefixSearch then
     -- A committed prefix's score bounds its completions for any score that grows as steps are
-    -- appended (the built-in ones), so the bundle's order prunes here even when the bundle declares
-    -- `noPruning` for the insertion tree, whose nodes are orders of a subset of the premises.
-    let pruneBetter : Score → Score → Bool := bundle.isBetter
+    -- appended, so the bundle's order prunes here even when the bundle declares `noPruning` for the
+    -- insertion tree, whose nodes are orders of a subset of the premises; but only for a bundle that
+    -- reads the modes a prefix calls and nothing has derived yet at their best (`boundsUnknownModes`).
+    let pruneBetter : Score → Score → Bool :=
+      if bundle.boundsUnknownModes then bundle.isBetter else fun _ _ => false
     -- A node's bound, carried: its parent's state extended by the node's new steps (in bound mode, as
     -- `boundSteps` scores), so a bound never rescores its prefix. Without an incremental form of the
     -- bundle's scorer, the prefix is rescored.

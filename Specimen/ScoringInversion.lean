@@ -234,6 +234,7 @@ initialize do
     (fun leaves => leaves.foldl Scorable.combine Scorable.empty)
   registerScoringBundle { base with wholeScheduleScorer := some inversionAwareWholeScheduleScorer,
                                     incrementalScorer := some inversionAwareIncremental,
-                                    pruneStrategy := .noPruning }
+                                    pruneStrategy := .noPruning,
+                                    boundsUnknownModes := true }
 
 end Scoring

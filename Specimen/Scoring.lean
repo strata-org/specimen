@@ -483,6 +483,11 @@ structure ScorerBundle where
   wholeScheduleScorer : Option ResolvedWholeScheduleScorer := none
   /-- Optional incremental form of `wholeScheduleScorer` (see `IncrementalScorer`). -/
   incrementalScorer : Option IncrementalScorer := none
+  /-- Whether, under `memoBoundMode`, the scorers read a mode not derived yet (or still in progress) at
+      its best, so a prefix's score bounds its completions. The prefix explorer prunes only when it does:
+      a scorer that reads such a mode as `Partial` would drop an order whose dependencies turn out
+      `Total`. -/
+  boundsUnknownModes : Bool := false
 
 /-- Build a complete ScorerBundle from typed scorers. -/
 def mkScorerBundle [Inhabited S] [TypeName S] [Repr S] [Scorable S]
