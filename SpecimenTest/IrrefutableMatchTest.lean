@@ -51,6 +51,30 @@ derive_enumerator (fun t => ∃ m, TagSum t m)
 #guard_msgs(drop info) in
 derive_checker (fun o n => Pick o n)
 
+/-- A pair at a concrete type: its pattern `@Prod.mk Nat Nat a b` carries the type arguments, which
+match every value too. -/
+inductive Swap : Nat × Nat → Nat × Nat → Prop where
+  | mk (a b : Nat) : Swap (a, b) (b, a)
+
+#guard_msgs(drop info) in
+derive_checker (fun p q => Swap p q)
+
+#guard_msgs(drop info) in
+derive_generator (fun p => ∃ q, Swap p q)
+
+inductive UsesSwap : Nat × Nat → Nat → Prop where
+  | mk (p : Nat × Nat) (a b : Nat) : Swap p (a, b) → UsesSwap p (a + b)
+
+set_option specimen.autoDeriveDeps true in
+set_option specimen.multiOutput true in
+#guard_msgs(drop info) in
+derive_mutual checker (fun p n => UsesSwap p n)
+
+/-- info: [true, false] -/
+#guard_msgs in
+#eval [DecOpt.decOpt (Swap (1, 2) (2, 1)) 5, DecOpt.decOpt (Swap (1, 2) (1, 2)) 5].map
+  fun r => match r with | .ok b => b | .error _ => true
+
 /-- info: [true, true, false] -/
 #guard_msgs in
 #eval [DecOpt.decOpt (Inner ⟨1, 2⟩) 5, DecOpt.decOpt (Pos ⟨1, 2⟩) 5, DecOpt.decOpt (Pos ⟨1, 0⟩) 5].map

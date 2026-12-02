@@ -203,7 +203,9 @@ private def soleCtor (env : Environment) (c : Name) : Bool :=
     nullary constructors as `UnknownPattern` too) is irrefutable only if it is its type's sole constructor. -/
 partial def irrefutableErased (env : Environment) : Pattern → Bool
   | .UnknownPattern u => !env.isConstructor u || soleCtor env u
-  | .CtorPattern c args => soleCtor env c && args.all (irrefutableErased env)
+  -- A head that is not a constructor is a type argument (`Nat` in `@Prod.mk Nat Nat a b`), matched by
+  -- every value of its position.
+  | .CtorPattern c args => !env.isConstructor c || (soleCtor env c && args.all (irrefutableErased env))
   | .LitPattern _ => false
 
 /-- `p` as a pattern term with every variable replaced by a `_` **hole**. (`mkIdent `_` would be a
