@@ -101,7 +101,8 @@ instance (priority := low) {α : Type} {P : α → Prop} [EnumFor α P] : EnumSi
       (EnumFor.enum (P := P) (G := ExceptT Specimen.Exhaustion Specimen.Finite) size leafSize).run
 
 /-- A Basalt unconstrained generator is one of Specimen's enumerators, read at `Finite`: the values up
-to the size, lazily. A derived checker draws an unconstrained value this way. Only for a
+to the size, listed lazily once the reading is computed (for an unconstrained `Nat`, in time linear in
+the size). A derived checker draws an unconstrained value this way. Only for a
 `Basalt.SizeBounded` instance, whose reading is defined at every size: an undefined reading would
 have to be listed as no values, which a checker reads as none existing. Low priority, as above. -/
 instance (priority := low) [Basalt.ArbitrarySized α] [Basalt.SizeBounded α] : Enum α where

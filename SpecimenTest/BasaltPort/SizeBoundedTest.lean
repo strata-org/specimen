@@ -32,9 +32,15 @@ Hint: Additional diagnostic information may be available using the `set_option d
 #guard_msgs in
 #synth Enum Big
 
--- The bridge is lazy: the first of 10⁸ values comes without building the rest.
-#guard match (Enum.enum (α := Nat) 100000000 : LazyList Nat) with
-  | .lcons x _ => x == 0
-  | .lnil => false
+/-- A type only the bridge enumerates (Specimen has no `Enum` of its own for it). -/
+structure W where
+  n : Nat
+  deriving Basalt.ArbitrarySized
+
+instance : Basalt.SizeBounded W := ⟨⟩
+
+-- The bridge lists the values below the size. (Not lazily in the size: the first value costs time
+-- linear in it, as reading the `Nat` generator at `Finite` does.)
+#guard (Enum.enum (α := W) 3 : LazyList W).toList.map (·.n) == [0, 1, 2]
 
 end SizeBoundedTest
