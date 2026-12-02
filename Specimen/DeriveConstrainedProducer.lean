@@ -2468,18 +2468,21 @@ def compileSpecComponents (components : List (List SpecKey))
         -- The candidates in turn (refined, then plain); one that does not elaborate (its recursion
         -- not structural, say) is dropped, and if none does the floor is `0`.
         let saved ← get
+        -- A candidate failed if it logged an error: counted, since the command may have logged some
+        -- before it (another component's), which would otherwise hide its own.
+        let errorCount (st : Command.State) : Nat := (st.messages.toList.filter (·.severity == .error)).length
+        let before := errorCount saved
         let mut done := false
         let mut why : Array String := #[]
         for cand in cmds do
           for cmd in cand do elabCommand cmd
           -- Its unfolding equation too, which the floor's proofs rewrite by: Lean states it lazily,
           -- and cannot for some structural recursions.
-          unless (← get).messages.hasErrors do
+          unless errorCount (← get) > before do
             let eqDef := mkIdent (globalName ++ `floor ++ `eq_def)
             elabCommand (← `(command| example := @$eqDef))
-          if (← get).messages.hasErrors && !saved.messages.hasErrors then
-            let errs := (← get).messages.toList.filter (·.severity == .error) |>.drop
-              (saved.messages.toList.filter (·.severity == .error)).length
+          if errorCount (← get) > before then
+            let errs := (← get).messages.toList.filter (·.severity == .error) |>.drop before
             why := why ++ (← errs.mapM (·.data.toString)).toArray
             set saved
           else
@@ -2832,12 +2835,16 @@ def emitSpecComponents
               for w in ens do
                 if (← getEnv).contains (w ++ `searchSound) then soundNames := soundNames.push (w ++ `searchSound)
     if Lean.Option.get (← getOptions) specimen.deriveFloors && sound.isSome then
-      if let some hook ← specimenFloorHook.get then
-        let gens ← (compMeta.filter fun (k, _) => k.deriveSort == .Generator).mapM fun (k, w) =>
-          return (← declared w, k.inductiveName, k.outputIndices)
-        let gens ← gens.filterM fun (w, _, _) => do
-          let env ← getEnv
-          return env.contains (w ++ `floor) && !env.contains (w ++ `floorSound)
+      let gens ← (compMeta.filter fun (k, _) => k.deriveSort == .Generator).mapM fun (k, w) =>
+        return (← declared w, k.inductiveName, k.outputIndices)
+      let gens ← gens.filterM fun (w, _, _) => do
+        let env ← getEnv
+        return env.contains (w ++ `floor) && !env.contains (w ++ `floorSound)
+      -- as for the soundness hooks: without it the floors would go unproved, and nothing would say so
+      let hook? ← specimenFloorHook.get
+      if !gens.isEmpty && hook?.isNone then
+        throwError "specimen.emitSound with derived floors needs `import Specimen.Correctness.FloorOf`"
+      if let some hook := hook? then
         unless gens.isEmpty do
           let t0 ← IO.monoNanosNow
           hook gens

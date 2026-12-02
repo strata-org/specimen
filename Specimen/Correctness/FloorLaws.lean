@@ -118,7 +118,16 @@ elab "floor_close" : tactic => withMainContext do
     let t ← instantiateMVars d.type
     if t.isAppOfArity ``LE.le 4 && (t.getArg! 2).isAppOf ``List.sum && (t.getArg! 2).getAppArgs.back!.isFVar then
       let ps := (t.getArg! 2).getAppArgs.back!
-      let pf ← m.withContext (mkAppM ``sizeAt_range_sum_le #[ps, mkNatLit 8])
+      -- every part the goal or a hypothesis reads (`sizeAt ps i`, or unfolded `ps.getD i 0`), and
+      -- the first 8 besides
+      let reach ← IO.mkRef 8
+      for e in #[← g.getType] ++ (← getLCtx).foldl (fun acc d => acc.push d.type) #[] do
+        (← instantiateMVars e).forEach fun e => do
+          let pos? := if e.isAppOfArity ``sizeAt 2 && e.appFn!.appArg! == ps then e.appArg!.nat?
+            else if e.isAppOfArity ``List.getD 4 && e.getArg! 1 == ps then (e.getArg! 2).nat?
+            else none
+          if let some i := pos? then reach.modify (max · (i + 1))
+      let pf ← m.withContext (mkAppM ``sizeAt_range_sum_le #[ps, mkNatLit (← reach.get)])
       let (_, m') ← (← m.assert `hps (← m.withContext (inferType pf)) pf).intro1P
       m := m'
   -- `omega` alone; else unfold the floor, and `omega` or the rule `minFloor_le_of_exists` picks
@@ -148,6 +157,18 @@ elab "floor_close" : tactic => withMainContext do
         | simp only [$(mkIdent fl):ident]
         | skip)))
     timeIn "floor_close.align" alignFloorAtoms
+    -- A guard `subst_vars` made trivial (`b = b`), and the guards the branch passed (`x = y`, where
+    -- `subst_vars` cannot substitute it): the floor's guard on each reduces.
+    evalTactic (← `(tactic| try simp only [eq_self_iff_true, ↓reduceIte] at ⊢))
+    withMainContext do
+      let mut ids : Array Term := #[]
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let t ← instantiateMVars d.type
+        if t.isAppOfArity ``Eq 3 && (← isProp t) then
+          ids := ids.push (← `(if_pos $(← Term.exprToSyntax (mkFVar d.fvarId))))
+      unless ids.isEmpty do
+        evalTactic (← `(tactic| try simp only [$[$ids:term],*] at ⊢))
     -- The guards the branch refuted (`¬ x = y`): the floor's guard on each reduces.
     withMainContext do
       let mut ids : Array Term := #[]
