@@ -1143,7 +1143,7 @@ def memberCmds (env : Environment) (ms : Array Member) (f : Nat) (cert : SizeCha
 
 /-- The block's definitions, laws and instances, with the certificate `cert`. -/
 def blockCmds (env : Environment) (ms : Array Member) (cert : SizeChange.Cert)
-    (sums : Name → List (SizeSummary.Fact × Name) := fun _ => []) :
+    (sums : Name → List (SizeSummary.Fact × Name) := fun _ => []) (instKind : AttributeKind := .global) :
     TermElabM BlockCmds := do
   let specs := sizeOfSpecs env ms
   let mut cs : Array MemberCmds := #[]
@@ -1156,7 +1156,7 @@ def blockCmds (env : Environment) (ms : Array Member) (cert : SizeChange.Cert)
   let defs := ((cs.zip ms).filter (·.2.enum) ++ (cs.zip ms).filter (!·.2.enum)).map (·.1.defn)
   let laws ← if strongCert cert then strongCmds ms (cs.filterMap (·.strong)) else block (cs.filterMap (·.mp))
   return { pre := (← block defs) ++ laws, mprs := ← block (cs.map (·.mpr)),
-           post := cs.map (·.iff) ++ cs.map (·.inst), recs := cs.map (·.recMpr) }
+           post := cs.map (·.iff) ++ cs.map (setInstanceVisibility ·.inst instKind), recs := cs.map (·.recMpr) }
 
 def constLevels (n : Name) : MetaM (List Level) :=
   return (← getConstInfo n).levelParams.map Level.param
@@ -1622,15 +1622,14 @@ def elabBlock (ms : Array Member) (blk : BlockCmds) (recursive : Bool) : Command
       for c in blk.mprs do elabLogging c
     for c in blk.post do elabLogging c
 
-/-- Records the block's total workers as derived. -/
-def recordTotals (ms : Array Member) : CommandElabM Unit := do
+/-- Records the block's total workers as derived, visible as the `derive_mutual` (`attrKind`) is. -/
+def recordTotals (ms : Array Member) (attrKind : AttributeKind := .global) : CommandElabM Unit := do
   let env ← getEnv
   let ns ← getCurrNamespace
+  let visibility := Specimen.WorkerVisibility.ofAttrKind attrKind ns (← getMainModule)
   for m in ms do
     let t := totalName m.worker m.enum
     let t := if env.contains (ns ++ t) then ns ++ t else t
-    let w := if env.contains (ns ++ m.worker) then ns ++ m.worker else m.worker
-    let visibility := ((Specimen.workerInfo? env w).map (·.visibility)).getD .global
     modifyEnv (Specimen.specimenTotalWorkerExt.addEntry · (t,
       { sort := if m.enum then .Enumerator else .Checker, rel := m.key.inductiveName,
         outs := if m.enum then m.key.outputIndices else [], visibility }))
@@ -1646,30 +1645,45 @@ def certIndependent (msg : String) : Bool :=
     `siblings` its call rewriting, as the fuelled workers' code uses it. Each candidate certificate
     is tried in turn, the state restored after each that fails. -/
 def deriveTotals (comp : Array (SpecKey × Name × InductiveSchedule))
-    (siblings : List (Name × List Nat × Name × DeriveSort)) : CommandElabM Unit := do
+    (siblings : List (Name × List Nat × Name × DeriveSort)) (attrKind : AttributeKind := .global) :
+    CommandElabM Unit := do
   let ms ← collectMembers comp siblings
-  let ms ← dropUnsupported ms (← finiteTypes ms)
-  if ms.isEmpty then return
-  let sumMap ← sizeSummaries ms
+  -- The `AllValues` instances and size summaries are declared for the candidates: with no total
+  -- workers (or an error declaring them, which falls back too) they are rolled back with them.
+  let outer ← get
+  let fallBack (why : MessageData) : CommandElabM Unit := do
+    set outer
+    report m!"{blockNames ms}: no total workers ({why})"
+  let prepared ← try
+      let ms ← dropUnsupported ms (← finiteTypes ms)
+      if ms.isEmpty then pure none
+      else pure (some (ms, ← sizeSummaries ms))
+    catch e => fallBack e.toMessageData; return
+  if errorCount (← get) > errorCount outer then
+    let errs := ((← get).messages.toList.filter (·.severity == .error)).drop (errorCount outer)
+    fallBack m!"declaring its finite types' values or its size summaries failed: \
+      {"; ".intercalate (← errs.mapM (·.data.toString))}"
+    return
+  let some (ms, sumMap) := prepared | set outer; return
   let sums (r : Name) : List (SizeSummary.Fact × Name) := sumMap.getD r []
   let env ← getEnv
-  let some certs ← candidateCerts env ms sums | return
+  let some certs ← candidateCerts env ms sums | set outer; return
   let ns ← getCurrNamespace
   let saved ← get
   let mut why : Array String := #[]
   for cert in certs do
-    elabBlock ms (← liftTermElabM (blockCmds env ms cert sums)) !(cert matches .none)
+    elabBlock ms (← liftTermElabM (blockCmds env ms cert sums attrKind)) !(cert matches .none)
     let env' ← getEnv
     let errs := ((← get).messages.toList.filter (·.severity == .error)).drop (errorCount saved)
     if errs.isEmpty && ms.all fun m =>
         env'.contains (ns ++ lawName m.worker m.enum) || env'.contains (lawName m.worker m.enum) then
-      recordTotals ms
+      recordTotals ms attrKind
       report m!"{blockNames ms}: total ({certString ms cert})"
       return
     let msgs ← errs.mapM (·.data.toString)
     why := why ++ (msgs.take 3).toArray
     set saved
     if msgs.any certIndependent then break
-  report m!"{blockNames ms}: no total workers (Lean rejected every candidate: {("; ".intercalate why.toList).take 600})"
+  fallBack m!"Lean rejected every candidate: {("; ".intercalate why.toList).take 600}"
 
 end Specimen.DeriveTotal
