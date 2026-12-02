@@ -821,7 +821,7 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
         timerLog s!"  searchHits {enums[0]!} ({enums.size}) ok {(← IO.monoMsNow) - t0} ms"
       catch e =>
         timerLog s!"  searchHits {enums[0]!} FAIL {(← IO.monoMsNow) - t0} ms: {(← e.toMessageData.toString).take 1500}"
-        logWarning m!"specimen.emitComplete: the searches of {enums} not proved: {e.toMessageData}"
+        logUnprovedLaw m!"specimen.emitComplete: the searches of {enums} not proved: {e.toMessageData}"
   if gens.size > 1 then
     let t0 ← IO.monoMsNow
     try
@@ -843,7 +843,7 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
       timerLog s!"  complete-hook block {gens.size} {gens[0]!.1} ok {(← IO.monoMsNow) - t0} ms"
     catch e =>
       timerLog s!"  complete-hook block {gens.size} {gens[0]!.1} FAIL {(← IO.monoMsNow) - t0} ms"
-      logWarning m!"specimen.emitComplete: the block \
+      logUnprovedLaw m!"specimen.emitComplete: the block \
         {", ".intercalate (gens.toList.map (toString ·.1))} not proved complete: {e.toMessageData}"
     return
   let par := Lean.Option.get (← getOptions) specimen.parallelProofs
@@ -873,7 +873,7 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
         logInfo m!"specimen.emitComplete: {w} complete ({(← IO.monoMsNow) - t0} ms)"
     catch e =>
       timerLog s!"  complete-hook {w} FAIL {(← IO.monoMsNow) - t0} ms"
-      logWarning m!"specimen.emitComplete: {w} not proved complete: {e.toMessageData}"
+      logUnprovedLaw m!"specimen.emitComplete: {w} not proved complete: {e.toMessageData}"
 
 initialize specimenCompleteHook.set <| some fun gens => do
   if Lean.Option.get (← getOptions) specimen.deferComplete then
@@ -964,16 +964,20 @@ def requiredLaws (sort : String) (complete : Bool) : List Name :=
     | "check" => [`checkSound]
     | _ => []
 
-/-- The laws of `ws` that are missing: for soundness every worker's; for completeness every
+/-- The laws of `ws` that are missing: those its derivation asked for (`WorkerInfo.soundAsked`,
+`WorkerInfo.completeAsked`); and besides, for soundness every worker's, for completeness every
 generator's, and an enumerator's or a checker's when another of its sort in `ws` has them (the
 enumerators and checkers are proved complete only under `specimen.completeAllSorts`). -/
 def missingLaws (env : Environment) (ws : Array Name) (complete : Bool) : Array Name := Id.run do
   let sorted := ws.filterMap fun w => (workerSort? env w).map (w, ·)
-  let proved (sort : String) : Bool := sort == "gen" || !complete ||
+  let asked (w : Name) : Bool := match Specimen.workerInfo? env w with
+    | some i => if complete then i.completeAsked else i.soundAsked
+    | none => false
+  let proved (w : Name) (sort : String) : Bool := asked w || sort == "gen" || !complete ||
     sorted.any fun (w, s) => s == sort && env.contains (w ++ `complete)
   let mut out := #[]
   for (w, sort) in sorted do
-    if proved sort then
+    if proved w sort then
       for l in requiredLaws sort complete do
         unless env.contains (w ++ l) do out := out.push (w ++ l)
   return out
@@ -1018,11 +1022,15 @@ syntax (name := specimenAudit) "#specimen_audit " str : command
   let laws := ws.flatMap fun (w, _) =>
     #[`sound, `checkSound, `searchSound, `searchFinds, `searchHits, `complete, `instComplete,
       `instSearch].filterMap fun s => if env.contains (w ++ s) then some (w ++ s) else none
-  -- laws missing: soundness if any worker has it, completeness if any has it
+  -- laws missing: those the derivations asked for, and besides soundness if any worker has it and
+  -- completeness if any has it
   let names := ws.map (·.1)
+  let askedFor (complete : Bool) (w : Name) : Bool := match Specimen.workerInfo? env w with
+    | some i => if complete then i.completeAsked else i.soundAsked
+    | none => false
   let soundOn := names.any fun w => env.contains (w ++ `sound) || env.contains (w ++ `checkSound)
-  let missing := (if soundOn then missingLaws env names false else #[]) ++
-    (if roots.isEmpty then #[] else missingLaws env names true)
+  let missing := missingLaws env (if soundOn then names else names.filter (askedFor false)) false ++
+    missingLaws env (if roots.isEmpty then names.filter (askedFor true) else names) true
   logInfo m!"laws missing: {missing.size}"
   unless missing.isEmpty do
     throwError "{missing.size} laws were not proved: {missing.toList.take 20}"
