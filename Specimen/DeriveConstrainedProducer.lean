@@ -1610,7 +1610,7 @@ def instanceExistsFor (key : SpecKey) (plausible : Bool := false) : TermElabM Bo
             -- components: the fresh level metavariables used otherwise belong to an outer depth, cannot be
             -- assigned here, and the application would fail as if no instance existed.
             let basaltCheck := !plausible && (key.deriveSort == .Generator || key.deriveSort == .Enumerator)
-              && Lean.Option.get (← getOptions) specimen.emitBasalt
+              && Lean.Option.get (← getOptions) specimen.emitBasalt && (← getEnv).contains `BacktrackGenFor
             let outType ← tupleOfListM (throwError "empty")
               (fun t' rest => do
                 if basaltCheck then mkAppM ``Prod #[t', rest]
@@ -2387,7 +2387,7 @@ def compileSpecComponents (components : List (List SpecKey))
     block, single defs directly, followed by their instances at the given visibility. -/
 def emitSpecComponents
     (compiledComponents : Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command)))
-    (attrKind : AttributeKind) (rootNames : List Name := []) : CommandElabM Unit := do
+    (attrKind : AttributeKind) (roots : List (Name × List Nat × DeriveSort) := []) : CommandElabM Unit := do
   let basalt := Lean.Option.get (← getOptions) specimen.emitBasalt
   for (compMeta, defCmds, instCmds) in compiledComponents do
     if defCmds.isEmpty then continue
@@ -2396,17 +2396,21 @@ def emitSpecComponents
     -- before the derived instances exist, because the scheduler's search discards its own messages.
     if basalt then
       for (key, _) in compMeta do
-        if key.deriveSort == .Generator && !rootNames.contains key.inductiveName then
-          -- A `BacktrackGenFor` also satisfies the Plausible check, through the bridge, so a hand-written
-          -- Plausible instance is bypassed only when no `BacktrackGenFor` exists yet.
+        -- (a root is the mode the user asked for: deriving it is no bypass)
+        let isRoot := roots.contains (key.inductiveName, key.outputIndices, key.deriveSort)
+        if (key.deriveSort == .Generator || key.deriveSort == .Enumerator) && !isRoot then
+          -- A `BacktrackGenFor` (`EnumFor`) also satisfies the Plausible check, through the bridge, so a
+          -- hand-written Plausible instance is bypassed only when no Basalt instance exists yet.
           let bypassed ← liftTermElabM do
             try pure ((← instanceExistsFor key (plausible := true)) && !(← instanceExistsFor key))
             catch _ => pure false
           if bypassed then
-            logWarning m!"{key.inductiveName} has an `ArbitrarySizedSuchThat` instance but no \
-              `BacktrackGenFor` instance, which generators derived under `specimen.emitBasalt` call. \
-              Deriving one instead; to keep the hand-written generator, give it a `BacktrackGenFor` \
-              counterpart."
+            let (old, new, what) := if key.deriveSort == .Generator
+              then ("ArbitrarySizedSuchThat", "BacktrackGenFor", "generator")
+              else ("EnumSizedSuchThat", "EnumFor", "enumerator")
+            logWarning m!"{key.inductiveName} has an `{old}` instance but no `{new}` instance, which \
+              code derived under `specimen.emitBasalt` calls. Deriving one instead; to keep the \
+              hand-written {what}, give it a `{new}` counterpart."
     if defCmds.size > 1 then
       elabCommand (← `(command| mutual $defCmds* end))
     else
@@ -3114,7 +3118,8 @@ def elabDeriveMutual : CommandElab := fun stx => do
         -- Emit compiled components (mutual blocks + instances) — shared with the tactic
         let tWidget ← IO.monoMsNow
         -- The specs the user wrote come first in `specMeta`; auto-derived dependencies follow them.
-        emitSpecComponents compiledComponents attrKind ((specMeta.toList.take specEntries.size).map (·.1))
+        emitSpecComponents compiledComponents attrKind
+          ((specMeta.toList.take specEntries.size).map fun (r, os, _, ds) => (r, os, ds))
         let tEmit ← IO.monoMsNow
         if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
           logInfo m!"⏱ derive_mutual phases (ms): search {tSearch - tStart}, scc {tSCC - tSearch}, constraints+checks {tPreCodegen - tSCC}, codegen+pp {tCodegen - tPreCodegen}, widget+text {tWidget - tCodegen}, emit/elab {tEmit - tWidget}  |  total {tEmit - tStart}"
