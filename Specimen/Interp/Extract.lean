@@ -211,7 +211,7 @@ def CtorSpec.typeFreshVars (argTypes : List HypothesisExpr)
 /-- Reifies one constructor.
 
     Binders split into variables and premises by the pipeline's rule: a user-visible name (or an
-    instance-implicit binder) makes a variable, an anonymous binder makes a premise. `∀ n m, n ≤ m → …`
+    instance-implicit binder) makes a variable, an anonymous binder of a proposition makes a premise. `∀ n m, n ≤ m → …`
     therefore yields variables `n`, `m` and the premise `n ≤ m`. -/
 def extractCtorSpec (argTypes : List HypothesisExpr) (ctorName : Name) : MetaM CtorSpec := do
   let info ← getConstInfoCtor ctorName
@@ -220,7 +220,8 @@ def extractCtorSpec (argTypes : List HypothesisExpr) (ctorName : Name) : MetaM C
     let mut hyps : List HypothesisExpr := []
     for b in binders do
       let decl ← b.fvarId!.getDecl
-      if !decl.userName.hasMacroScopes || decl.binderInfo == .instImplicit then
+      -- a hygienic binder is a premise only if its type is a proposition (`(_ : List α)` is a variable)
+      if !decl.userName.hasMacroScopes || decl.binderInfo == .instImplicit || !(← Meta.isProp decl.type) then
         let ty := decl.type
         -- A **dictionary** binder carries no runtime value, exactly like a `Sort` binder, so it is
         -- recorded the same way. `MapNotContainsKey {α β} [DecidableEq α]` is the case that bites: left
