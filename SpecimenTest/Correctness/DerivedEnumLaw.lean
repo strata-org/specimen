@@ -24,7 +24,7 @@ inductive Between : Nat → Nat → Nat → Prop where
   | here : ∀ lo hi, lo ≤ hi → Between lo hi lo
   | there : ∀ lo hi n, Between (lo + 1) hi n → Between lo hi n
 
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(drop info) in
 derive_mutual generator (fun lo hi => ∃ n, Between lo hi n)
 
 /-- The derived `Between` generator, read as an enumeration with labels, lists exactly what it can
@@ -41,7 +41,7 @@ theorem between_enumeratesWith : ∀ (fuel iS sz lo hi : Nat),
 #guard_msgs in
 #print axioms between_enumeratesWith
 
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(drop info) in
 derive_mutual enumerator (fun lo hi => ∃ n, Between lo hi n)
 
 /-- The derived `Between` enumerator, read where checkers read it, lists exactly what it can succeed
