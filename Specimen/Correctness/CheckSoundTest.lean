@@ -33,11 +33,17 @@ set_option specimen.emitSound true
 
 derive_mutual generator (fun s l₁ l₂ l => ∃ t, Pick s l₁ l₂ l t)
 
+-- Every worker this file derived has its soundness laws.
 open Lean Elab Command in
 #eval show CommandElabM Unit from do
-  for (n, _) in (← getEnv).constants.map₂.toList do
-    let s := n.toString
-    if (s.splitOn "checkSound").length > 1 || ((s.splitOn ".sound").length > 1 && (s.splitOn "Pick").length > 1) then
-      if !((s.splitOn "_block").length > 1) then logInfo m!"{n}"
+  let env ← getEnv
+  let ws := (Specimen.derivedWorkers env).filter fun (w, _) => env.getModuleIdxFor? w |>.isNone
+  if ws.isEmpty then throwError "no derived workers"
+  for (w, i) in ws do
+    let laws := match i.sort with
+      | .Generator => [`sound] | .Enumerator => [`sound, `searchSound] | .Checker => [`checkSound]
+      | .Theorem => []
+    for l in laws do
+      unless env.contains (w ++ l) do throwError "{w} has no {l}"
 
 end Specimen.Correctness.CheckSoundTest

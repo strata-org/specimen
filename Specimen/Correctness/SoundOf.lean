@@ -485,7 +485,7 @@ initialize specimenSoundHook.set <| some fun gens sounds => do
     liftTermElabM <| proveSound items facts
   catch e =>
     timerLog s!"    sound error: {(← e.toMessageData.toString).take 1500}"
-    logWarning m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved \
+    logUnprovedLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved \
       sound: {e.toMessageData}"
 
 syntax soundItem := ident " for " ident " outputs " "[" num,* "]"
