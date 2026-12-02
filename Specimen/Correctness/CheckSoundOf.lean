@@ -208,7 +208,7 @@ initialize specimenCheckSoundHook.set <| some fun gens checkers sounds => do
   catch e =>
     reportTacticTimes "checkSound (failed)"
     timerLog s!"    checkSound error: {(← e.toMessageData.toString).take 1500}"
-    logWarning m!"specimen.emitSound: checkers {", ".intercalate (checkers.toList.map (toString ·.1))} \
+    logUnprovedLaw m!"specimen.emitSound: checkers {", ".intercalate (checkers.toList.map (toString ·.1))} \
       not proved sound: {e.toMessageData}"
 
 end Specimen.Correctness

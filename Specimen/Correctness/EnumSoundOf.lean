@@ -175,7 +175,7 @@ initialize specimenEnumSoundHook.set <| some fun enums sounds => do
         liftTermElabM <| proveSearchSound w
   catch e =>
     timerLog s!"    searchFinds error: {(← e.toMessageData.toString).take 1500}"
-    logWarning m!"specimen.emitSound: enumerators {", ".intercalate (enums.toList.map toString)} \\
+    logUnprovedLaw m!"specimen.emitSound: enumerators {", ".intercalate (enums.toList.map toString)} \\
       not proved to search soundly: {e.toMessageData}"
 
 end Specimen.Correctness
