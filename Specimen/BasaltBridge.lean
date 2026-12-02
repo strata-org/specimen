@@ -63,17 +63,26 @@ instance (priority := low) [Basalt.Arbitrary α] : Plausible.Arbitrary α where
 instance (priority := low) [Basalt.ArbitrarySized α] : Plausible.ArbitraryFueled α where
   arbitraryFueled n := Basalt.ArbitrarySized.arbitrarySized (G := Plausible.Gen) n
 
+/-- The values `index i, …, index (n - 1)` of a set, as a lazy list in index order. A value is
+computed only when the list is read that far, so a consumer that stops at its first success computes
+no further values. The set's shape is computed already: its cardinality, and for a `bind` every
+left-hand value, are known once the set is. -/
+def Specimen.Finite.lazyValues (n : Nat) (index : Fin n → α) (i : Nat) : LazyList α :=
+  if h : i < n then .lcons (index ⟨i, h⟩) (Thunk.mk fun _ => lazyValues n index (i + 1))
+  else .lnil
+termination_by n - i
+
 /-- A Basalt-derived enumerator's run at `ExceptT Exhaustion Finite`, as the lazy list Specimen's
 enumerator consumers read: each success, and each label as `Gen.outOfFuelError`, which a checker reads
-as inconclusive. An undefined run (infinite, which a derived enumerator over `Basalt.ArbitrarySized` leaves is not)
-is one inconclusive entry. -/
+as inconclusive, computed as they are read (`lazyValues`). An undefined run (an infinite one, as a draw
+from a `Basalt.ArbitrarySized` instance that is not `SizeBounded` can be) is one inconclusive entry. -/
 def Specimen.toEnumeratorEntries (x : Specimen.Finite (Except Specimen.Exhaustion α)) :
     LazyList (Except GenError α) :=
-  match x.toList? with
-  | none => LazyList.fromList [.error Gen.outOfFuelError]
-  | some l => LazyList.fromList (l.map fun
+  match x with
+  | .undef => LazyList.fromList [.error Gen.outOfFuelError]
+  | .mk n index => (fun
       | .ok a => .ok a
-      | .error _ => .error Gen.outOfFuelError)
+      | .error _ => .error Gen.outOfFuelError) <$> Specimen.Finite.lazyValues n index 0
 
 /-- A Basalt-derived enumerator called by a checker of its own `derive_mutual` block, which reaches the
 worker directly rather than through `EnumSizedSuchThat`: read as that instance reads it, with the
@@ -92,10 +101,15 @@ instance (priority := low) {α : Type} {P : α → Prop} [EnumFor α P] : EnumSi
       (EnumFor.enum (P := P) (G := ExceptT Specimen.Exhaustion Specimen.Finite) size leafSize).run
 
 /-- A Basalt unconstrained generator is one of Specimen's enumerators, read at `Finite`: the values up
-to the size. A derived checker draws an unconstrained value this way. Low priority, as above. -/
-instance (priority := low) [Basalt.ArbitrarySized α] : Enum α where
-  enum size := LazyList.fromList
-    ((Basalt.ArbitrarySized.arbitrarySized (G := Specimen.Finite) size).toList?.getD [])
+to the size, lazily. A derived checker draws an unconstrained value this way. Only for a
+`Basalt.SizeBounded` instance, whose reading is defined at every size: an undefined reading would
+have to be listed as no values, which a checker reads as none existing. Low priority, as above. -/
+instance (priority := low) [Basalt.ArbitrarySized α] [Basalt.SizeBounded α] : Enum α where
+  enum size :=
+    match Basalt.ArbitrarySized.arbitrarySized (G := Specimen.Finite) size with
+    | .mk n index => Specimen.Finite.lazyValues n index 0
+    -- Not reached for a `SizeBounded` instance.
+    | .undef => .lnil
 
 /-! ## Leaf instances for equality constraints
 

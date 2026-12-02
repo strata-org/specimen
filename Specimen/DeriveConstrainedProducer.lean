@@ -2520,7 +2520,10 @@ def elabDeriveMutual : CommandElab := fun stx => do
                 let isInternal := usedKeys.toList.any (·.inductiveName == indName)
                 if !hasTP && !isInternal then
                   -- Under Basalt, the classes the emitted code draws unconstrained values through.
+                  -- A checker is compiled off the Basalt path and draws through `Enum`, as its
+                  -- binders say (`computeSpecConstraints`).
                   let basalt := Lean.Option.get (← getOptions) specimen.emitBasalt
+                    && key.deriveSort != .Checker
                   let tcName := match basalt, ps with
                     | true, _ => Name.mkStr2 "Basalt" "ArbitrarySized"
                     | false, .Generator => ``Plausible.Arbitrary
