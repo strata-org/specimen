@@ -23,6 +23,11 @@ structure WorkerInfo where
   rel : Name
   outs : List Nat
   visibility : WorkerVisibility := .global
+  /-- Whether the derivation asked for its soundness laws (`specimen.emitSound`). -/
+  soundAsked : Bool := false
+  /-- Whether the derivation asked for its completeness laws (`specimen.emitComplete`, and for an
+  enumerator or a checker `specimen.completeAllSorts`). -/
+  completeAsked : Bool := false
   deriving Inhabited
 
 /-- The visibility of the instances a `derive_mutual` with attribute kind `kind` declares. -/

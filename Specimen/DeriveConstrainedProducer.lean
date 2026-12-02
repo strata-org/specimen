@@ -2688,10 +2688,12 @@ def emitSpecComponents
     else
       elabC defCmds[0]!
     let visibility := Specimen.WorkerVisibility.ofAttrKind attrKind (← getCurrNamespace) (← getMainModule)
+    let allSorts := Lean.Option.get (← getOptions) specimen.completeAllSorts
     for (key, w) in compMeta do
       modifyEnv (Specimen.specimenWorkerExt.addEntry ·
         (← declared w, { sort := key.deriveSort, rel := key.inductiveName, outs := key.outputIndices,
-                         visibility }))
+                         visibility, soundAsked := sound.isSome,
+                         completeAsked := complete.isSome && (key.deriveSort == .Generator || allSorts) }))
     let tInst ← IO.monoNanosNow
     for instCmd in instCmds do
       let c := setInstanceVisibility instCmd attrKind
