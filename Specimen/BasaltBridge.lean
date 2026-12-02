@@ -124,8 +124,8 @@ class Specimen.CheckerSearch (α : Type) (P : α → Prop) where
   search : (size leafSize : Nat) → (α → Except GenError Bool) → Except GenError Bool
 
 /-- Marks `P`'s enumeration as exhaustive: it lists every witness at every size, so a search that finds
-none refutes `P`. The law is `Specimen.Correctness.EnumExhaustive`; `#specimen_audit` reports a
-marker without it. -/
+none refutes `P`. The law is `Specimen.Correctness.EnumExhaustive`. Nothing checks that a marker has
+it: a marker without it makes a checker's `false` unjustified, so give one only with its law. -/
 class Specimen.SearchExhaustive (α : Type) (P : α → Prop) : Prop
 
 /-- An exhaustive search's `no` is a refutation. -/
