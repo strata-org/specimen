@@ -7,6 +7,10 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+# The jobs only read the repository.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
