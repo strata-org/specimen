@@ -38,7 +38,7 @@ inductive Pair : Op × Op → Prop where
   | mk : Differ a b → Pair (a, b)
 
 /-- warning: BasaltDependencyLookupTest.Differ has an `ArbitrarySizedSuchThat` instance but no
-`BacktrackGenFor` instance, which generators derived under `specimen.emitBasalt` call. Deriving one
+`BacktrackGenFor` instance, which code derived under `specimen.emitBasalt` calls. Deriving one
 instead; to keep the hand-written generator, give it a `BacktrackGenFor` counterpart. -/
 #guard_msgs(warning, drop info, whitespace := lax) in
 derive_mutual (∃ p, Pair p)
