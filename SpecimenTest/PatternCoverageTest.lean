@@ -555,8 +555,9 @@ def drawIneqStructGen (n : Nat) (sz : Nat := 10) : IO (Nat × Nat × Nat) := do
 
 #eval do
   let (ok, got, fuel) ← drawIneqStructGen 200
-  -- Every value the generator produces must satisfy the relation, whatever the draw.
-  if ok != got then
+  -- Every value the generator produces must satisfy the relation, whatever the draw; and it must
+  -- produce some, or there is nothing to check.
+  if got == 0 || ok != got then
     throw <| IO.userError s!"INEQ STRUCT + derive_generator: valid={ok}/200  succeeded={got}/200  fuelOut={fuel}/200"
 
 end PatternCoverageTest
