@@ -4,6 +4,10 @@
 
 -- The generator interpreter at `SPMF`, soundness and completeness, and the `Ev` generator proved
 -- complete through it
+-- Soundness and completeness of derived producers, and `worker%`
+import Specimen.Correctness
+import SpecimenTest.Correctness.DerivedCheckerSoundness
+import SpecimenTest.Correctness.WorkerScopeTest
 import Specimen.Correctness.GenInterpSPMF
 import Specimen.Correctness.LeafSPMF
 import Specimen.Correctness.EvGenSPMF
