@@ -22,7 +22,7 @@ inductive Between : Nat → Nat → Nat → Prop where
   | here : ∀ lo hi, lo ≤ hi → Between lo hi lo
   | there : ∀ lo hi n, Between (lo + 1) hi n → Between lo hi n
 
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(drop info) in
 derive_mutual enumerator (fun lo hi => ∃ n, Between lo hi n)
 
 /-- The strict reading's answer: the disjunction of every entry, in order, a label undecided. -/
