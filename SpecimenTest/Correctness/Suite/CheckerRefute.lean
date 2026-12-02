@@ -1,6 +1,9 @@
 import SpecimenTest.Correctness.Suite.Prelude
 
-/-! # A checker answers `false` only for a refutation, never for a search that came up empty -/
+/-! # A checker answers `false` only for a refutation, never for a search that came up empty
+
+Under `specimen.emitBasalt`. A checker derived without it still reads an exhausted bounded enumeration
+of an unconstrained premise as `false`. -/
 
 open Basalt Specimen.Correctness
 
@@ -33,5 +36,15 @@ inductive EqOf : Nat → Nat → Prop where
 derive_mutual checker (fun m n => EqOf m n)
 
 #guard verdict (DecOpt.decOpt (EqOf 3 4) 5) == "false"
+
+/-- As `EqOf`, with the pinned value a witness the checker searches for: its exhaustive search's `no`
+is a refutation, at any size. -/
+inductive HalfOf : Nat → Prop where
+  | mk : ∀ m n, n = m + 1 → n + n = m → HalfOf m
+
+derive_mutual checker (fun m => HalfOf m)
+
+#guard verdict (DecOpt.decOpt (HalfOf 3) 0) == "false"
+#guard verdict (DecOpt.decOpt (HalfOf 3) 50) == "false"
 
 end CheckerRefuteTest
