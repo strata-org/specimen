@@ -290,6 +290,53 @@ initialize registerBuiltinAttribute {
   descr := "a generator law the soundness proofs of derived generators may use"
   add := fun decl _ _ => modifyEnv (specimenSoundExt.addEntry · decl) }
 
+/-- The classes whose instances are the programs a derived worker calls for a premise
+(`MExp.constrainedProducer`, `MExp.totalPremise`, a checker's search): the instance a fact names
+fixes which program it is about. -/
+def producerClasses : List Name :=
+  [``BacktrackGenFor, ``EnumFor, ``Specimen.CheckerSearch, ``Specimen.TotalFor]
+
+/-- Whether `c` is an instance of one of the `producerClasses`. -/
+def isProducerInstance (c : Name) : MetaM Bool := do
+  unless ← isInstance c do return false
+  let some ci := (← getEnv).find? c | return false
+  forallTelescopeReducing ci.type fun _ b => return producerClasses.any (b.getAppFn.isConstOf ·)
+
+/-- The producer instances a fact names (`instEnumForEqPair`, `instEnumForOfTotal`, …). -/
+def factProducerInstances (fact : Name) : MetaM (Array Name) := do
+  let some ci := (← getEnv).find? fact | return #[]
+  ci.type.getUsedConstants.filterM isProducerInstance
+
+/-- The constants the code of workers `ws` can reach: those their definitions name, through their
+auxiliary definitions (`W.body`, …) and the definitions of the producer instances they call (an
+instance defined by another, whose facts then apply to it). -/
+def workersUsedConstants (ws : Array Name) : MetaM NameSet := do
+  let env ← getEnv
+  let mut seen : NameSet := {}
+  let mut out : NameSet := {}
+  let mut todo := ws.toList
+  while !todo.isEmpty do
+    let c := todo.head!
+    todo := todo.tail!
+    if seen.contains c then continue
+    seen := seen.insert c
+    let some ci := env.find? c | continue
+    let some v := ci.value? (allowOpaque := true) | continue
+    for d in v.getUsedConstants do
+      out := out.insert d
+      if !seen.contains d && (ws.contains d || ws.contains d.getPrefix || (← isProducerInstance d)) then
+        todo := d :: todo
+  return out
+
+/-- The tagged facts that can apply in the proofs about workers `ws`: those every producer instance
+of which the workers' code reaches. A fact about another instance of the same class and type cannot
+apply to their calls, but unifying it against one fails only after unfolding both instances, which,
+for one whose body is large (a `TotalFor`'s candidates), takes seconds a call. -/
+def relevantTaggedFacts (ws : Array Name) : MetaM (Array Name) := do
+  let used ← workersUsedConstants ws
+  (specimenSoundExt.getState (← getEnv)).toArray.filterM fun f => do
+    return (← factProducerInstances f).all used.contains
+
 /-- A worker's inputs as the relation's arguments: after fuel and the two sizes, without the instances
 a worker over a relation with type parameters takes for them. -/
 def relInputs (xs : Array Expr) : MetaM (Array Expr) :=
@@ -508,7 +555,7 @@ def proveSoundParallel (items : Array (Name × Name × Array Nat)) (facts : Arra
   return true
 
 initialize specimenSoundHook.set <| some fun gens sounds => do
-  let tagged := (specimenSoundExt.getState (← getEnv)).toArray
+  let tagged ← liftTermElabM <| relevantTaggedFacts (gens.map (·.1))
   let facts : Array Term := (sounds ++ tagged).map fun n => ⟨mkNode ``Lean.Parser.Term.explicit
     #[mkAtom "@", mkIdent n]⟩
   try
