@@ -201,3 +201,6 @@ import SpecimenTest.BoundedIndexTest
 
 -- The correctness development is built from `SpecimenTest.Proofs`: it imports Mathlib, whose
 -- root-level names (`Even`, `BinaryTree`, …) clash with this suite's.
+
+import SpecimenTest.ShrinkTraceTest
+import SpecimenTest.ShrinkConnectedRegression

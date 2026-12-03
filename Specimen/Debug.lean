@@ -380,6 +380,18 @@ register_option specimen.shrinkDepth : Nat := {
   descr := "max greedy shrink steps (descent depth) per counterexample"
 }
 
+/-- Retain every inspected shrink candidate and its per-predicate outcomes for tools. -/
+register_option specimen.shrinkTrace : Bool := {
+  defValue := false
+  descr := "record the bounded explored shrink tree in the machine-readable verdict"
+}
+
+/-- Maximum candidate checks per counterexample shrink search. -/
+register_option specimen.shrinkAttempts : Nat := {
+  defValue := 512
+  descr := "maximum number of candidate shrink checks per counterexample"
+}
+
 /-- Also log one line `specimen-verdict: {json}` per `specimen_test` or `specimen` run, for tools that
     read the outcome rather than the message: the verdict (`pass`, `no_tests`, `counterexample`,
     `spurious`, `counterexample_unverified`, `unschedulable`, `timeout`, `error`), the counts of

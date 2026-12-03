@@ -109,8 +109,11 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
   let shrinkEnabled := Lean.Option.get (← getOptions) specimen.shrink
   let shrinkEnabledLit : TSyntax `term ← liftTermElabM <| if shrinkEnabled then `(true) else `(false)
   let shrinkBreadth := Lean.Option.get (← getOptions) specimen.shrinkBreadth
-  let shrinkBreadthLit := Syntax.mkNumLit (toString shrinkBreadth)
   let shrinkDepthLit := Syntax.mkNumLit (toString (Lean.Option.get (← getOptions) specimen.shrinkDepth))
+  let traceLit : TSyntax `term ← liftTermElabM <|
+    if Lean.Option.get (← getOptions) specimen.shrinkTrace then `(true) else `(false)
+  let attemptsLit := Syntax.mkNumLit (toString (Lean.Option.get (← getOptions) specimen.shrinkAttempts))
+  let roundLimitLit := Syntax.mkNumLit (toString (max 32 (shrinkBreadth * varNames.length * 2)))
   -- Diagnostic display cap: at most breadth candidates per variable.
   let diagCapLit := Syntax.mkNumLit (toString (shrinkBreadth * varNames.length + 1))
   -- `_root_`-qualified, because the file being elaborated has `open Plausible`, where a bare
@@ -162,30 +165,46 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
       | Specimen.TestOutcome.pass => successes := successes + 1
       | Specimen.TestOutcome.counterexample specimen_cex_raw =>
         let fuel := 3 * (sz + 1)
-        -- Bounded backtracking over a LAZY candidate stream: `validShrinks` returns a
-        -- `LazyList`, so `.head?`/`.take` force only what is consumed — candidate
-        -- generation and DecOpt re-checks short-circuit at the first valid shrink.
+        -- Inspect a bounded prefix of the actual candidate stream, recording every check.
+        -- Candidate checks are thunked, so interleaving streams performs no hidden checks.
         let mut bestResult := specimen_cex_raw
         let mut bestCount : Nat := 0
-        -- The winning path is only stored when the diagnostic widget is enabled.
         let mut bestPath : List _ := []
+        let mut currentId := 0
+        let mut attempts := 0
+        let mut traceNodes : Array Specimen.ShrinkTraceNode := #[]
+        let mut expandedIds : Array Nat := #[]
+        if $traceLit then
+          if let some root := LazyList.head? (($shrinksIdent) specimen_cex_raw fuel) then
+            let values := (let $cexIdent:term := specimen_cex_raw; $reprsExpr)
+            traceNodes := traceNodes.push ⟨0, none, "root", values,
+              (reprStr specimen_cex_raw).length, root.assessment.get, false⟩
         if $shrinkEnabledLit then
-          let firstLevel := LazyList.take $shrinkBreadthLit (($shrinksIdent) specimen_cex_raw fuel)
-          for candidate in firstLevel do
-            let mut current := candidate
-            let mut count : Nat := 1
-            let mut path := if $collectDiagLit then [candidate] else []
-            for _ in List.range $shrinkDepthLit do
-              match LazyList.head? (($shrinksIdent) current fuel) with
-              | some smaller =>
-                current := smaller
-                count := count + 1
-                if $collectDiagLit then path := path ++ [smaller]
-              | none => break
-            if count > bestCount then
-              bestResult := current
-              bestCount := count
-              bestPath := path
+          for _ in List.range $shrinkDepthLit do
+            let remaining := $attemptsLit - attempts
+            if remaining == 0 then break
+            expandedIds := expandedIds.push currentId
+            let bound := min remaining $roundLimitLit
+            let proposals := (Specimen.takeShrinkCandidates (bound + 1) (($shrinksIdent) bestResult fuel)).drop 1
+            let mut next := bestResult
+            let mut nextId := currentId
+            for candidate in proposals do
+              attempts := attempts + 1
+              let assessment := candidate.assessment.get
+              if $traceLit then
+                let values := (let $cexIdent:term := candidate.value; $reprsExpr)
+                traceNodes := traceNodes.push ⟨attempts, some currentId, candidate.change,
+                  values, (reprStr candidate.value).length, assessment, false⟩
+              if assessment.outcome == "counterexample" && Specimen.smallerShrink candidate.value next then
+                next := candidate.value
+                nextId := attempts
+            if nextId == currentId then break
+            bestResult := next
+            currentId := nextId
+            bestCount := bestCount + 1
+            if $collectDiagLit then bestPath := bestPath ++ [next]
+        let exploredTrace := traceNodes.toList.map fun node =>
+          { node with expanded := expandedIds.contains node.id }
         let mut $cexIdent:term := bestResult
         let shrinkCount := bestCount
         -- Build the shrink diagnostic tree only when the widget is enabled
@@ -204,7 +223,8 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
           else []
         let details := $formatExpr
         let msg := s!"Found counter-example!\n{details}\n({successes} tests passed, {discards} discarded, {shrinkCount} shrinks{$seedNote})"
-        return { message := msg, shrinks := shrinkCount, shrinkTree, counterexample := $reprsExpr,
+        return { message := msg, shrinks := shrinkCount, shrinkTree, shrinkTrace := exploredTrace,
+                 shrinkAttempts := attempts, shrinkLimitReached := attempts >= $attemptsLit, counterexample := $reprsExpr,
                  passed := successes, refuted, exhausted, aborted : Specimen.TestReport }
       | Specimen.TestOutcome.refuted => discards := discards + 1; refuted := refuted + 1
       | Specimen.TestOutcome.exhausted => discards := discards + 1; exhausted := exhausted + 1

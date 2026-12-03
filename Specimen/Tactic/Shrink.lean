@@ -14,9 +14,8 @@ open Plausible
 
 Compiles the two shrink-side functions emitted alongside a theorem checker:
 
-* `validShrinks` — smaller candidate tuples that still satisfy every hypothesis and still
-  violate the conclusion, so the greedy descent in `Specimen/Tactic.lean` can take the first
-  one it is handed.
+* `shrinkCandidates` — raw candidate tuples with delayed, conclusive per-predicate checks.
+  The test loop records every inspected candidate and chooses a smaller surviving counterexample.
 * `shrinkDiag` — the same walk, but recording which hypothesis rejected each candidate, for
   the shrink-tree display in the infoview.
 
@@ -78,12 +77,10 @@ def resolveForShrinking (steps : List ScheduleStep) (sort : ScheduleSort) (varNa
     | s => some s
   return (out.toList, sort)
 
-/-- Compiles a `validShrinks` function from the theorem schedule.
-    For each variable position, tries `Shrinkable.shrink` on that variable,
-    then walks the schedule steps in order: for each `SuchThat`/`Check` step,
-    re-checks the hypothesis with `DecOpt.decOpt` (short-circuiting on failure).
-    Finally confirms the conclusion still fails. Returns all valid shrunk tuples. -/
-def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
+/-- Compile bounded, interleaved proposals, including coordinated changes across variables
+    connected by separate premises. Every proposal carries a delayed assessment so merely forcing
+    the lazy stream never performs an unrecorded predicate check. -/
+def compileShrinkCandidatesDef (steps : List ScheduleStep) (sort : ScheduleSort)
     (defName : Name) (varNames : List Name) (varTypes : List Expr) (breadth : Nat)
     : TermElabM (TSyntax `command) := do
   -- Restated over the proposition's variables; where that fails, no candidate is accepted (the
@@ -127,7 +124,7 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
   -- Uses MExp → mexpToTSyntax to handle implicit args correctly (e.g. HAdd.hAdd)
   let fuelMExp : MExp := .MId `specimen_fuel
 
-  let mut checkExprs : Array (TSyntax `term) := #[]
+  let mut checkExprs : Array (TSyntax `term × String) := #[]
   for step in steps do
     match step with
     | .SuchThat _varsTys src _ps =>
@@ -135,7 +132,7 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
       | .NonRec hypExpr =>
         let chk := decOptChecker (hypothesisExprToMExp hypExpr) fuelMExp
         let (stx, _) ← (mexpToTSyntax chk .Checker).run #[]
-        checkExprs := checkExprs.push stx
+        checkExprs := checkExprs.push (stx, ppHypothesisExpr hypExpr)
       | _ => pure ()
     | .Check src polarity =>
       match src with
@@ -144,7 +141,7 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
         let chk := if polarity then baseChk
           else .MApp .allowImplicit (.MConst ``DecOpt.negOpt) [baseChk]
         let (stx, _) ← (mexpToTSyntax chk .Checker).run #[]
-        checkExprs := checkExprs.push stx
+        checkExprs := checkExprs.push (stx, (if polarity then "" else "¬") ++ ppHypothesisExpr hypExpr)
       | _ => pure ()
     | _ => pure ()
 
@@ -154,13 +151,7 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
       let chk := decOptChecker (hypothesisExprToMExp conclusion) fuelMExp
       let (stx, _) ← (mexpToTSyntax chk .Checker).run #[]
       pure stx
-    | _ => `(Except.ok true)
-
-  -- Build the validity check body:
-  -- all hypothesis checks pass (.ok true) AND conclusion still fails (not .ok true)
-  let mut validBody ← `(!(Specimen.isOkTrue ($conclusionCheckExpr)))
-  for checkExpr in checkExprs.reverse do
-    validBody ← `(if Specimen.isOkTrue ($checkExpr) then $validBody else false)
+    | _ => `(Except.error (Plausible.GenError.genError "unresolved shrink schedule"))
 
   -- Build shrink candidates with coarse-to-fine ordering:
   -- 1. All-at-once (zip all shrink lists for jointly-constrained groups)
@@ -186,21 +177,73 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
         suchThatGroups := suchThatGroups.push group
     | _ => pure ()
 
-  -- Helper: build a filtered shrink expression given the shrunk tuple parts
-  -- Checks all hypotheses + conclusion still fails
-  let mkValidityCheck : TermElabM (TSyntax `term) := do
+  -- Give each proposed tuple a delayed, explicit assessment.
+  let mkCandidate (change : String) : TermElabM (TSyntax `term) := do
     let rebuiltIdent := mkIdent `specimen_rebuilt
-    let mut checkBody ← `($validBody)
+    let label := Syntax.mkStrLit change
+    let checks ← checkExprs.mapM fun (e, label) => do
+      let label := Syntax.mkStrLit label
+      `( ($label, fun (_ : Unit) => $e) )
+    let assessment ← `(Specimen.assessShrink [$checks,*] (fun _ => $conclusionCheckExpr))
+    let mut body ← `(@Specimen.ShrinkCandidate.mk $tupleType $rebuiltIdent $label ⟨fun _ => $assessment⟩)
     for j in (List.range varNames.length).reverse do
       let varIdent := mkIdent varNames[j]!
       let projJ ← mkProj rebuiltIdent j
-      checkBody ← `(let $(varIdent) := $projJ; $checkBody)
-    pure checkBody
+      body ← `(let $varIdent := $projJ; $body)
+    pure body
 
   -- A lazy, breadth-capped shrink list for the variable at index `i`.
   let cappedShrink (i : Nat) : TermElabM (TSyntax `term) := do
     let proj ← mkProj tupleIdent i
     `(LazyList.fromList ((Shrinkable.shrink $proj).take $breadthLit))
+
+  -- Hypothesis-connected variables must sometimes change together even when they were
+  -- produced by different schedule steps (R x y followed by R y z connects x,y,z).
+  let mut connected : Array (Array Nat) := #[]
+  for step in steps do
+    let source? := match step with
+      | .SuchThat _ s _ => some s
+      | .Check s _ => some s
+      | _ => none
+    let some (.NonRec (_, args)) := source? | continue
+    let names := args.flatMap Schedules.varsInConstructorExpr
+    let group := (List.range varNames.length).filter (fun i => names.contains varNames[i]!) |>.toArray
+    if group.size < 2 then continue
+    let mut merged := group
+    let mut rest := #[]
+    for old in connected do
+      if old.any merged.contains then
+        for i in old do
+          if !merged.contains i then merged := merged.push i
+      else rest := rest.push old
+    connected := rest.push merged
+
+  -- Cheap coordinated candidates precede the Cartesian search: take the same ordinal
+  -- shrink of every member of a connected component. This strips shared contexts in
+  -- related terms without searching an exponentially large product first.
+  let mut alignedExprs : Array (TSyntax `term) := #[]
+  for group in connected do
+    let idx := mkIdent `specimen_aligned_index
+    let ids := (List.range group.size).map fun k => mkIdent (Name.mkSimple s!"specimen_aligned_{k}")
+    let lists := (List.range group.size).map fun k => mkIdent (Name.mkSimple s!"specimen_shrink_list_{k}")
+    let mut parts : Array (TSyntax `term) := #[]
+    for j in [:varNames.length] do
+      if group.contains j then parts := parts.push ids[group.toList.findIdx (· == j)]!
+      else parts := parts.push (← mkProj tupleIdent j)
+    let tuple ← mkTupleFromIdents parts
+    let mut candidate ← `(some $tuple)
+    for k in (List.range group.size).reverse do
+      let list := lists[k]!
+      let id := ids[k]!
+      candidate ← `(($list[$idx]?).bind (fun $id => $candidate))
+    let mut stream ← `(LazyList.fromList ((List.range $breadthLit).filterMap (fun $idx => $candidate)))
+    for k in (List.range group.size).reverse do
+      let list := lists[k]!
+      let proj ← mkProj tupleIdent group[k]!
+      stream ← `(let $list := (Shrinkable.shrink $proj).take $breadthLit; $stream)
+    let rebuiltIdent := mkIdent `specimen_rebuilt
+    let checkBody ← mkCandidate ("aligned: " ++ String.intercalate ", " (group.toList.map (fun i => varNames[i]!.toString)))
+    alignedExprs := alignedExprs.push (← `(LazyList.mapLazyList (fun $rebuiltIdent => $checkBody) $stream))
 
   -- Tier 1: All-at-once for each SuchThat group (lazy cartesian product of all shrink lists)
   let mut tier1Exprs : Array (TSyntax `term) := #[]
@@ -225,8 +268,8 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
       cartesian ← `(LazyList.bindLazyList $base (fun $(cIdent) => $cartesian))
     let entryIdent := mkIdent `specimen_cart_e
     let rebuiltIdent := mkIdent `specimen_rebuilt
-    let checkBody ← mkValidityCheck
-    let filterExpr ← `(LazyList.filter (fun $(entryIdent) =>
+    let checkBody ← mkCandidate ("joint: " ++ String.intercalate ", " (group.toList.map (fun i => varNames[i]!.toString)))
+    let filterExpr ← `(LazyList.mapLazyList (fun $(entryIdent) =>
       let $(rebuiltIdent) := $(entryIdent)
       $checkBody) $cartesian)
     tier1Exprs := tier1Exprs.push filterExpr
@@ -252,8 +295,8 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
           LazyList.mapLazyList (fun $(cjIdent) => $rebuiltTuple) $baseJ))
         let entryIdent := mkIdent `specimen_pair_e
         let rebuiltIdent := mkIdent `specimen_rebuilt
-        let checkBody ← mkValidityCheck
-        let filterExpr ← `(LazyList.filter (fun $(entryIdent) =>
+        let checkBody ← mkCandidate s!"pair: {varNames[idxI]!}, {varNames[idxJ]!}"
+        let filterExpr ← `(LazyList.mapLazyList (fun $(entryIdent) =>
           let $(rebuiltIdent) := $(entryIdent)
           $checkBody) $cartesian)
         tier2Exprs := tier2Exprs.push filterExpr
@@ -269,22 +312,23 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
     let rebuiltTuple ← mkTupleFromIdents rebuiltParts
     let base ← cappedShrink i
     let rebuiltIdent := mkIdent `specimen_rebuilt
-    let checkBody ← mkValidityCheck
+    let checkBody ← mkCandidate s!"single: {varNames[i]!}"
     let mapped ← `(LazyList.mapLazyList (fun $(candidateIdent) => $rebuiltTuple) $base)
-    let filterExpr ← `(LazyList.filter (fun $(rebuiltIdent) => $checkBody) $mapped)
+    let filterExpr ← `(LazyList.mapLazyList (fun $(rebuiltIdent) => $checkBody) $mapped)
     tier3Exprs := tier3Exprs.push filterExpr
 
-  -- Combine tiers lazily in coarse-to-fine order (all-at-once, then pairs, then singles).
-  -- `LazyList.append` keeps evaluation lazy so the greedy shrinker forces only what it consumes.
-  let allStreams := tier1Exprs ++ tier2Exprs ++ tier3Exprs
-  let fullBody ← match allStreams.toList with
-    | [] => `((LazyList.lnil : LazyList $tupleType))
-    | x :: rest => rest.foldlM (fun acc e => `(LazyList.append $acc $e)) x
+  -- Fairly interleave proposal families so a Cartesian stream cannot starve singles.
+  let allStreams := alignedExprs ++ tier1Exprs ++ tier2Exprs ++ tier3Exprs
+  let rootCandidate ← mkCandidate "root"
+  let rebuiltIdent := mkIdent `specimen_rebuilt
+  let rootExpr ← `(let $rebuiltIdent := $tupleIdent; $rootCandidate)
+  let fullBody ← `(LazyList.lcons $rootExpr ⟨fun _ =>
+    LazyList.roundRobinConcat (LazyList.fromList [$allStreams,*])⟩)
 
   let defIdent := mkIdent defName
   let tupleBinderIdent := mkIdent `specimen_tup
   let fuelBinderIdent := mkIdent `specimen_fuel
-  let retType ← `(LazyList $tupleType)
+  let retType ← `(LazyList (Specimen.ShrinkCandidate $tupleType))
   `(private def $defIdent ($tupleBinderIdent : $tupleType) ($fuelBinderIdent : Nat) : $retType :=
     $fullBody)
 
@@ -389,10 +433,17 @@ def compileShrinkDiagDef (steps : List ScheduleStep) (sort : ScheduleSort)
 
     -- Build the diagnostic body: check each hypothesis in order, short-circuit with label
     let conclusionLabelLit := Syntax.mkStrLit s!"conclusion {conclusionLabel} passed"
-    let mut diagBody ← `(if Specimen.isOkTrue ($conclusionCheckExpr) then $conclusionLabelLit else "accepted")
+    let mut diagBody ← `(match ($conclusionCheckExpr) with
+      | .ok true => $conclusionLabelLit
+      | .ok false => "accepted"
+      | .error _ => "conclusion inconclusive")
     for (checkExpr, label) in checkExprsAndLabels.reverse do
       let labelLit := Syntax.mkStrLit s!"hyp: {label} failed"
-      diagBody ← `(if Specimen.isOkTrue ($checkExpr) then $diagBody else $labelLit)
+      let unknownLit := Syntax.mkStrLit s!"hyp: {label} inconclusive"
+      diagBody ← `(match ($checkExpr) with
+        | .ok true => $diagBody
+        | .ok false => $labelLit
+        | .error _ => $unknownLit)
 
     -- Wrap with let bindings for variable names from the rebuilt tuple
     let mut letBody ← `($diagBody)

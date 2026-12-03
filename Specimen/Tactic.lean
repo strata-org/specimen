@@ -191,6 +191,11 @@ def verdictLine (verdict : String) (run? : Option SpecimenRun) (extra : List (St
       [("passed", toJson r.report.passed), ("refuted", toJson r.report.refuted),
        ("exhausted", toJson r.report.exhausted), ("aborted", toJson r.report.aborted),
        ("shrinks", toJson r.report.shrinks), ("seed", toJson r.seed), ("ms", toJson r.ms)] ++
+      (if r.report.shrinkTrace.isEmpty then [] else
+        [("shrinkTrace", toJson r.report.shrinkTrace),
+         ("shrinkAttempts", toJson r.report.shrinkAttempts),
+         ("shrinkLimitReached", toJson r.report.shrinkLimitReached),
+         ("variables", toJson (r.varNames.map Name.toString))]) ++
       match r.counterexample? with
       | some cex => [("counterexample", Json.mkObj (cex.map fun (n, v) => (n.toString, toJson v)))]
       | none => []
@@ -379,7 +384,7 @@ unsafe def runSpecimenTest (cfg : Option Syntax) (prop : TSyntax `term) (quiet :
     -- Compile the validShrinks function
     let shrinkBreadth := Lean.Option.get (← getOptions) specimen.shrinkBreadth
     let shrinksName ← liftTermElabM (Lean.Core.mkFreshUserName `specimen_valid_shrinks)
-    let shrinksCmd ← liftTermElabM <| compileValidShrinksDef steps sort shrinksName varNames varTypes shrinkBreadth
+    let shrinksCmd ← liftTermElabM <| compileShrinkCandidatesDef steps sort shrinksName varNames varTypes shrinkBreadth
     elabCommand shrinksCmd
 
     -- Compile the shrink diagnostic function (for HTML trace)
