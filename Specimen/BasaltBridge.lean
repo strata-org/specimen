@@ -123,7 +123,10 @@ instance (priority := low) {α : Type} {P : α → Prop} [EnumSizedSuchThat α P
 class Specimen.CheckerSearchAll (α : Type) where
   search : (leafSize : Nat) → (α → Except GenError Bool) → Except GenError Bool
 
-instance [Basalt.ArbitrarySized α] : Specimen.CheckerSearchAll α where
+/-- A search over a Basalt generator's values, for a `Basalt.SizeBounded` one only: an unbounded generator
+(a hand-written geometric `Nat`, say) has infinitely many values at a size, and a search that finds no
+witness among them would never end. -/
+instance [Basalt.ArbitrarySized α] [Basalt.SizeBounded α] : Specimen.CheckerSearchAll α where
   search leafSize k :=
     ((Basalt.ArbitrarySized.arbitrarySized (G := Specimen.Search) leafSize).run
       (Specimen.Verdict.ofCheck ∘ k)).toCheck

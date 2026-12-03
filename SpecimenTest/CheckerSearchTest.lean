@@ -57,4 +57,13 @@ derive_mutual checker (fun n => Uses n)
 -- The enumeration of lists for `∃ l, Mem 3 l` at size 8 runs to the hundreds of millions.
 #guard match DecOpt.decOpt (Uses 3) 8 with | .ok true => true | _ => false
 
+/-- A hand-written unbounded generator (geometric, so infinitely many values at every size) is not
+searched: a search that finds no witness among its values would never end. -/
+structure Big where
+  n : Nat
+
+instance : Basalt.Arbitrary Big := ⟨Big.mk <$> Basalt.Nat.arbitraryGen⟩
+
+#check_failure (inferInstance : Specimen.CheckerSearchAll Big)
+
 end CheckerSearchTest
