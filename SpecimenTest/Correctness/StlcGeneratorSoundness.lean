@@ -4,6 +4,9 @@ import Specimen
 import Specimen.Basalt
 import Specimen.Correctness.GenInterpSPMF
 
+-- These proofs follow the fuelled generator's code.
+set_option specimen.emitTotal false
+
 /-!
 # Soundness of the derived STLC well-typed-term generator
 

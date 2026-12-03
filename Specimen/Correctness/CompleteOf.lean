@@ -6,6 +6,7 @@ import Specimen.Correctness.StepOf
 import Specimen.Correctness.ParallelBlock
 import Specimen.Correctness.EnumCompleteOf
 import Specimen.Correctness.CheckSoundOf
+import Specimen.Correctness.TotalAdapters
 import Specimen.Correctness.LeafLaws
 
 /-!
@@ -862,6 +863,11 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
           proveCompleteParallel w r is.toArray facts
       else if par then
         proveCompleteParallel w r is.toArray facts
+      -- one inductive of a mutual group: `induction` rejects it, so go through the group's recursor
+      else if !poly && (match (← getEnv).find? r with
+          | some (.inductInfo iv) => iv.all.length > 1
+          | _ => false) then
+        liftTermElabM <| proveCompleteMutual #[(w, r, is.toArray)] facts
       else
         liftTermElabM <| proveComplete w r is.toArray facts
       liftTermElabM do

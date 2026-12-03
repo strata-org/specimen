@@ -1,4 +1,5 @@
 import Specimen.Correctness.ReachObs
+import Specimen.Correctness.TotalLaws
 import Specimen.WorkerRegistry
 import Specimen.Correctness.LawClasses
 import Specimen.Debug
@@ -336,6 +337,54 @@ def fastBound (g : MVarId) : MetaM Bool := g.withContext do
     return true
   return false
 
+/-- The part needs `ts` a fact about a split mentions, in `fillParts fs ts s` or in
+    `(List.zipWith max fs ts).sum`. -/
+def partNeeds? (ty : Expr) : Option (List Expr) :=
+  match ty.find? (·.isAppOf `Specimen.Correctness.fillParts) with
+  | some fp => (fp.getArg! 1).listLit?.map (·.2)
+  | none =>
+    match ty.find? fun e => e.isAppOfArity ``List.zipWith 6 && (e.getArg! 3).isAppOf ``Max.max with
+    | some z => (z.getArg! 5).listLit?.map (·.2)
+    | none => none
+
+/-- Replace each pair metavariable that `g`'s goal uses only through projections (`Lub ?x.1 ?x.2 t`)
+    by `(?a, ?b)`, since unification can solve `?a =?= t` but not `?x.1 =?= t`. -/
+def splitProjMVars (g : MVarId) : MetaM Unit := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  let r ← IO.mkRef (#[] : Array MVarId)
+  Meta.forEachExpr ty fun e => do
+    if e.isAppOfArity ``Prod.fst 3 || e.isAppOfArity ``Prod.snd 3 then
+      if let .mvar m := e.appArg! then
+        unless (← r.get).contains m do r.modify (·.push m)
+  for m in ← r.get do
+    if ← m.isAssigned then continue
+    unless (← m.getKind).isNatural do continue
+    let mTy ← whnfR (← instantiateMVars (← m.getType))
+    unless mTy.isAppOfArity ``Prod 2 do continue
+    m.withContext do
+      let a ← mkFreshExprMVar (mTy.getArg! 0)
+      let b ← mkFreshExprMVar (mTy.getArg! 1)
+      m.assign (← mkAppM ``Prod.mk #[a, b])
+
+/-- `e` with every `id x` replaced by `x`. A rule's `id`-wrapped argument (`HT env (id b) t`) appears
+    without the `id` in the worker's code. -/
+partial def stripId (e : Expr) : Expr :=
+  let e' := e.replace fun x => if x.isAppOfArity ``id 2 then some x.appArg! else none
+  if e' == e then e else stripId e'
+
+/-- `g.apply h` at reducible transparency, retried with `id` stripped from the goal and `h`'s type
+    (`id` is not reducible). -/
+def applyModId (g : MVarId) (h : Expr) : MetaM (List MVarId) := do
+  try withReducible (g.apply h)
+  catch ex =>
+    let gTy ← instantiateMVars (← g.getType)
+    let hTy ← instantiateMVars (← inferType h)
+    let gTy' := stripId gTy
+    let hTy' := stripId hTy
+    if gTy' == gTy && hTy' == hTy then throw ex
+    let g' ← g.replaceTargetDefEq gTy'
+    withReducible (g'.apply (← mkExpectedTypeHint h hTy'))
+
 mutual
 /-- Solve `gs` together, backtracking over the choices; the bounds left for an `?M` are returned. -/
 partial def reachSolve (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap Expr (Option Name)))
@@ -360,6 +409,7 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
   if depth > 400 then return none
   let tp ← IO.monoNanosNow
   let gs ← gs.filterM fun g => return !(← g.isAssigned)
+  for g in gs do splitProjMVars g
   match gs with
   | [] => return some deferred
   | _ =>
@@ -406,10 +456,12 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
   (if reachStatsOn then kindAt.modify (·.insert depth kind) else pure () : IO Unit)
   -- A goal left that no choice can close fails the branch at once.
   let tf ← IO.monoNanosNow
-  let sf ← active.anyM fun g => do surelyFalse (← instantiateMVars (← g.getType))
+  let sf ← active.findM? fun g => do surelyFalse (← instantiateMVars (← g.getType))
   let tf' ← IO.monoNanosNow
   (if reachStatsOn then bump "surelyFalse_us" ((tf' - tf) / 1000) else pure () : IO Unit)
-  if sf then return none
+  if let some g := sf then
+    trace[specimen.reach] "{depth} surely false: {← instantiateMVars (← g.getType)}"
+    return none
   let tt ← IO.monoNanosNow
   trace[specimen.reach] "{depth} {kind}: {← instantiateMVars (← g.getType)}"
   let tt' ← IO.monoNanosNow
@@ -491,6 +543,14 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
             g.refl
             pure []]
       if let some d ← firstOf picks then return some d
+    -- a conjunction of checks, left by a search's continuation once its witness is fixed
+    let lhs := (← whnfR (← instantiateMVars (← g.getType))).getArg! 1
+    if lhs.isAppOf ``DecOpt.andOptList then
+      if let some d ← firstOf [Lean.Elab.Tactic.run g (evalTactic (← `(tactic| (
+          rw [Specimen.Correctness.andOptList_ok_true]
+          simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
+            and_true]))))] then
+        return some d
     if let some d ← firstOf [
         (do g.refl; pure []),
         (Lean.Elab.Tactic.run g (evalTactic (← `(tactic|
@@ -598,7 +658,7 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
           pure c
       -- unifying two runs of the same worker at different arguments unfolds them; reducibly, it
       -- only compares the arguments
-      if c == some head then cands := cands.push (timed "fact" (withReducible (g.apply h)))
+      if c == some head then cands := cands.push (timed "fact" (applyModId g h))
     for d in lctx do
       if d.isImplementationDetail then continue
       let c ← match (← headCache.get)[d.toExpr]? with
@@ -607,7 +667,7 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
           let c ← concl d.toExpr
           unless (← instantiateMVars d.type).hasMVar do headCache.modify (·.insert d.toExpr c)
           pure c
-      if c == some head then cands := cands.push (timed "hyp" (withReducible (g.apply d.toExpr)))
+      if c == some head then cands := cands.push (timed "hyp" (applyModId g d.toExpr))
     trace[specimen.reach] "head {head}, {cands.size} candidates"
     firstOf cands.toList
   | "accept" =>
@@ -617,19 +677,18 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
       return (ty.getArg! 1).getAppFn.constName?
     let some head ← accHead (← g.getType) | return none
     let mut cands : Array (TacticM (List MVarId)) := #[]
+    -- a search's continuation `andOptList [...] = .ok true`, split into its checks
+    let splitConj (gs : List MVarId) : TacticM (List MVarId) := gs.flatMapM fun g' => do
+      let ty ← instantiateMVars (← g'.getType)
+      unless (ty.find? (·.isAppOf ``DecOpt.andOptList)).isSome do return [g']
+      Lean.Elab.Tactic.run g' (evalTactic (← `(tactic| simp only [
+        Specimen.Correctness.andOptList_ok_true, List.mem_cons, List.mem_nil_iff, or_false,
+        forall_eq_or_imp, forall_eq, and_true, imp_false, not_false_eq_true])))
     if head == ``Specimen.CheckerSearch.search then
-      cands := cands.push (applyC ``CheckerSearchComplete.ok)
+      cands := cands.push (do splitConj (← applyC ``CheckerSearchComplete.ok))
     -- a search over the unconstrained values of a type: a value, chosen by the rest of the check
-    -- (its conjuncts taken apart, as a checker's case takes its own)
     if head == ``Specimen.CheckerSearchAll.search && specimen.reachExtended.get (← getOptions) then
-      cands := cands.push (do
-        let gs ← applyC ``checkerSearchAll_ok
-        gs.flatMapM fun g' => do
-          let ty ← instantiateMVars (← g'.getType)
-          unless (ty.find? (·.isAppOf ``DecOpt.andOptList)).isSome do return [g']
-          Lean.Elab.Tactic.run g' (evalTactic (← `(tactic| simp only [
-            Specimen.Correctness.andOptList_ok_true, List.mem_cons, List.mem_nil_iff, or_false,
-            forall_eq_or_imp, forall_eq, and_true, imp_false, not_false_eq_true]))))
+      cands := cands.push (do splitConj (← applyC ``checkerSearchAll_ok))
     -- a search with an enumerator of the block: by its `searchHits`/`searchTotal`, what it produces left
     -- to the induction hypothesis
     if head == ``Specimen.searchWorker then
@@ -646,10 +705,10 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
     let concl (e : Expr) : MetaM (Option Name) := do
       forallTelescope (← instantiateMVars (← inferType e)) fun _ b => accHead b
     for h in facts do
-      if (← concl h) == some head then cands := cands.push (timed "fact" (withReducible (g.apply h)))
+      if (← concl h) == some head then cands := cands.push (timed "fact" (applyModId g h))
     for d in ← getLCtx do
       if d.isImplementationDetail then continue
-      if (← concl d.toExpr) == some head then cands := cands.push (timed "hyp" (withReducible (g.apply d.toExpr)))
+      if (← concl d.toExpr) == some head then cands := cands.push (timed "hyp" (applyModId g d.toExpr))
     trace[specimen.reach] "accept {head}, {cands.size} candidates"
     firstOf cands.toList
   | "check" =>
@@ -667,7 +726,14 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
           | some c => Specimen.isDerivedWorker env c [.Checker]
           | none => false)
       | none => pure false
-    if hasMV || onChecker then
+    -- A metavariable in the checked proposition counts; one in the size (an unfilled split part)
+    -- does not, since the check's bound fills it.
+    let checkMV ← do
+      let ty ← whnfR (← instantiateMVars (← g.getType))
+      match ty.find? fun e => e.isAppOf ``DecOpt.decOpt && !e.hasLooseBVars with
+      | some e => pure (← instantiateMVars (e.getArg! 0)).hasExprMVar
+      | none => pure hasMV
+    if checkMV || onChecker then
       -- What it checks is fixed only by the branch of a verdict (an equation under `.ok true`): the
       -- verdict assumed, as a goal of its own `d = v` decided once the branch has fixed it. Tried
       -- before waiting: the witnesses left would otherwise be chosen blind.
@@ -859,6 +925,9 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
       -- Or it waits for the other choices to fix it.
       if !waiting.contains g && rest.any (!waiting.contains ·) then
         return ← reachSolve ctr headCache facts (rest ++ [g]) deferred (depth + 1) (g :: waiting)
+      -- Last, a fact about a split's parts (`(zipWith max fs ts).sum ≤ s`) is left to the bounds.
+      if (partNeeds? gTy).isSome && isNatArith gTy then
+        return ← attempt (pure []) (g :: deferred)
       return none
     attempt (do
       -- the cheap closers first; the bound's arithmetic only for a comparison of numbers, on the
@@ -1365,6 +1434,30 @@ elab_rules : tactic
     -- together, by `reach_close_bounds`, once every branch has made its choices.
     replaceMainGoal ds
 
+/-- Fix the needs of a split's parts still unchosen in `gs`: a part bounded by a deferred call
+(`n ≤ sizeAt (fillParts fs ts s) i`) needs `n`; a part no call needs (drawn from a total producer, say)
+needs `0`. -/
+def fillPartNeeds (gs : List MVarId) : MetaM Unit := do
+  for g in gs do
+    if ← g.isAssigned then continue
+    let ty ← instantiateMVars (← g.getType)
+    unless ty.isAppOfArity ``LE.le 4 do continue
+    let rhs := ty.getArg! 3
+    unless rhs.isAppOf ``Specimen.SizeSplit.sizeAt do continue
+    let some fp := rhs.find? (·.isAppOf ``fillParts) | continue
+    let some (_, ts) := (fp.getArg! 1).listLit? | continue
+    let some i := rhs.getAppArgs.back!.nat? | continue
+    let some t := ts[i]? | continue
+    let lhs := ty.getArg! 2
+    if (← instantiateMVars t).isMVar && !lhs.hasExprMVar then discard <| isDefEq t lhs
+  for g in gs do
+    if ← g.isAssigned then continue
+    let ty ← instantiateMVars (← g.getType)
+    unless isNatArith ty do continue
+    let some ts := partNeeds? ty | continue
+    for t in ts do
+      if (← instantiateMVars t).isMVar then discard <| isDefEq t (mkNatLit 0)
+
 /-- Close the bounds every branch of a case left (`reach_close`), each case's `?M` the sum of what
 all of them need. -/
 syntax "reach_close_bounds" : tactic
@@ -1373,6 +1466,7 @@ elab_rules : tactic
   | `(tactic| reach_close_bounds) => do
     let t0 ← IO.monoMsNow
     let gs ← getUnsolvedGoals
+    fillPartNeeds gs
     let ds ← gs.filterM fun g => deferredBound? g
     let t1 ← IO.monoMsNow
     let _ ← closeDeferred ds
@@ -1383,10 +1477,14 @@ elab_rules : tactic
       let ty ← instantiateMVars (← g.getType)
       unless (ty.find? (·.isAppOf ``fillParts)).isSome && !ty.hasExprMVar do continue
       let saved ← saveState
+      let msgs := (← getThe Core.State).messages
+      -- without error recovery, so a failure leaves the goal open instead of admitting it
       try
-        let rest ← Lean.Elab.Tactic.run g (evalTactic (← `(tactic| reach_bound)))
-        unless rest.isEmpty do saved.restore
-      catch _ => saved.restore
+        let rest ← Term.withoutErrToSorry <| Lean.Elab.Tactic.run g
+          (Lean.Elab.Tactic.withoutRecover (evalTactic (← `(tactic| reach_bound))))
+        unless rest.isEmpty do
+          saved.restore; modifyThe Core.State ({ · with messages := msgs })
+      catch _ => saved.restore; modifyThe Core.State ({ · with messages := msgs })
     let t2 ← IO.monoMsNow
     setGoals (← gs.filterM fun g => return !(← g.isAssigned))
     if reachStatsOn then
