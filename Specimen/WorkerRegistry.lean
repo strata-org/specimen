@@ -6,6 +6,22 @@ sort, is known without reading it off the worker's name. -/
 
 open Lean
 
+/-- Rewrites a generated `instance` command to use `scoped instance` or `local instance`
+    by patching the `attrKind` node in the syntax tree (declaration → instance → attrKind). -/
+def setInstanceVisibility (cmd : TSyntax `command) (kind : AttributeKind) : TSyntax `command :=
+  if kind == .global then cmd
+  else
+    let raw := cmd.raw
+    let instNode := raw[1]
+    let attrKindNode := instNode[0]
+    let newOptChild := match kind with
+      | .global => mkNullNode
+      | .scoped => mkNullNode #[mkNode ``Lean.Parser.Term.scoped #[mkAtom "scoped"]]
+      | .local => mkNullNode #[mkNode ``Lean.Parser.Term.local #[mkAtom "local"]]
+    let newAttrKind := attrKindNode.setArg 0 newOptChild
+    let newInstNode := instNode.setArg 0 newAttrKind
+    ⟨raw.setArg 1 newInstNode⟩
+
 namespace Specimen
 
 /-- Where a derived worker's instance is visible: everywhere, where a namespace is current or open (a
@@ -64,5 +80,16 @@ def isDerivedWorker (env : Environment) (w : Name) (sorts : List Schedules.Deriv
 /-- Every derived worker this module and its imports declare. -/
 def derivedWorkers (env : Environment) : Array (Name × WorkerInfo) :=
   (specimenWorkerExt.getState env).foldl (fun acc w i => acc.push (w, i)) #[]
+
+/-- Total workers emitted under `specimen.emitTotal`: `W.dec` for a checker, and `W.run` for an
+enumerator. Kept separate from the fuelled workers, which the proof tactics walk. -/
+initialize specimenTotalWorkerExt : SimplePersistentEnvExtension (Name × WorkerInfo) (NameMap WorkerInfo) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := fun m (w, i) => m.insert w i
+    addImportedFn := fun as => as.foldl (fun m a => a.foldl (fun m (w, i) => m.insert w i) m) {} }
+
+/-- All total workers declared in this module and its imports. -/
+def totalWorkers (env : Environment) : Array (Name × WorkerInfo) :=
+  (specimenTotalWorkerExt.getState env).foldl (fun acc w i => acc.push (w, i)) #[]
 
 end Specimen

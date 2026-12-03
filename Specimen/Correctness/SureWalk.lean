@@ -198,6 +198,35 @@ theorem expect_backtrack_filterMap_le {β : Type} {os : List (Option (Nat × (Un
   congr 1
   exact List.map_congr_left fun p _ => by rw [expect_eq_sexpect hpost]
 
+/-- Branch-wise upper bounds for a literal branch list, each branch succeeding surely. -/
+@[gen_branches]
+inductive UpperSure {β : Type} (F : (Unit → SGen β) → ℝ≥0∞) :
+    List (Nat × ℝ≥0∞) → List (Nat × (Unit → SGen β)) → Prop
+  | nil : UpperSure F [] []
+  | cons {w : Nat} {g : Unit → SGen β} {c : ℝ≥0∞} {cs gs} (h : F g ≤ c) (hs : sok (g ()) = 1)
+      (hs' : UpperSure F cs gs) : UpperSure F ((w, c) :: cs) ((w, g) :: gs)
+
+theorem UpperSure.optUpperSure {β : Type} {post : Option (Except Specimen.Exhaustion β) → ℝ≥0∞} {cs gs}
+    (h : UpperSure (fun g => SPMF.expectObs.spec (g () : SGen β) post) cs gs) :
+    OptUpperSure (fun o => SPMF.expectObs.spec (optGen o : SGen β) post) cs (gs.map some) := by
+  induction h with
+  | nil => exact .nil
+  | @cons w g _ _ _ hc hs _ ih =>
+    exact .cons (o := some (w, g)) hc (fun q hq => by cases hq; exact hs) ih
+
+/-- `backtrack` over a literal branch list, every branch succeeding surely, is at most the average of
+its branches' bounds: it never retries. -/
+@[gen_rule]
+theorem expect_backtrack_le {β : Type} {gs : List (Nat × (Unit → SGen β))}
+    {post : Option (Except Specimen.Exhaustion β) → ℝ≥0∞} {cs : List (Nat × ℝ≥0∞)}
+    (h : UpperSure (fun g => SPMF.expectObs.spec (g () : SGen β) post) cs gs)
+    (hpost : SuccOnly post) (hW : 0 < Specimen.Backtrack.sumWeights gs) :
+    SPMF.expectObs.spec (Specimen.Backtrack.backtrack gs : SGen β) post ≤
+      (cs.map fun p => (p.1 : ℝ≥0∞) * p.2).sum / ((cs.map Prod.fst).sum : ℝ≥0∞) := by
+  have hgs : (gs.map some).filterMap (fun o => o) = gs := by simp
+  have := expect_backtrack_filterMap_le h.optUpperSure hpost (by rwa [hgs])
+  rwa [hgs] at this
+
 @[simp] theorem spec_refute_succVal {β : Type} (f : β → ℝ≥0∞) :
     SPMF.expectObs.spec (Specimen.refute : SGen β) (succVal f) = 0 := sexpect_refute f
 

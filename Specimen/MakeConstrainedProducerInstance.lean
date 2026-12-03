@@ -61,6 +61,18 @@ def mkTypeClassInstanceBinders (typeParams : Array Name) (typeClasses : Array Na
       `(Lean.Elab.Deriving.instBinderF| [$(mkIdent tc) $(mkIdent param)])
   return TSyntaxArray.mk instances
 
+/-- Every class in `typeClasses` paired with the position of every type parameter. -/
+def everyParam (typeParams : Array (Name × Nat)) (typeClasses : Array Name) : Array (Name × Nat) :=
+  typeClasses.flatMap fun c => typeParams.map fun (_, i) => (c, i)
+
+/-- Instance binders for `typeClasses`, each class applied to the type parameter at its position. -/
+def mkTypeClassInstanceBindersAt (typeParams : Array (Name × Nat)) (typeClasses : Array (Name × Nat)) :
+    TermElabM (TSyntaxArray `Lean.Parser.Term.bracketedBinder) := do
+  let instances ← typeParams.flatMapM fun (param, i) =>
+    (typeClasses.filter (·.2 == i)).mapM fun (tc, _) =>
+      `(Lean.Elab.Deriving.instBinderF| [$(mkIdent tc) $(mkIdent param)])
+  return TSyntaxArray.mk instances
+
 /-- Finds the index of the argument in the inductive application for the value we wish to generate
     (i.e. finds `i` s.t. `args[i] == targetVar`) -/
 def findTargetVarIndex (targetVar : FVarId) (args : Array Expr) : (Option Nat) := do
@@ -279,7 +291,7 @@ def mkConstrainedProducerMutualPieces
   (topLevelLocalCtx : LocalContext) (globalDefName : Name)
   (deriveSort : DeriveSort)
   (precomputedParamInfo : Option (Array (Name × Expr × TSyntax `term)) := none)
-  (requiredTypeClasses : Option (Array Name) := none) :
+  (requiredTypeClasses : Option (Array (Name × Nat)) := none) :
   TermElabM (TSyntax `command × TSyntax `command) := do
     -- Reuse the same computation as mkConstrainedProducerTypeClassInstance
     let freshSizeIdent := mkFreshAccessibleIdent topLevelLocalCtx `size
@@ -329,9 +341,13 @@ def mkConstrainedProducerMutualPieces
     innerParamBinders := innerParamBinders.push (← `(($initSizeIdent : $natIdent)))
     innerParamBinders := innerParamBinders.push (← `(($sizeIdent : $natIdent)))
 
+    let mut typeParamsAt : Array (Name × Nat) := #[]
+    let mut pos := 0
     for (paramName, paramType, paramTypeSyntax) in paramInfo do
       if paramType.isSort then
         typeParams := typeParams.push paramName
+        typeParamsAt := typeParamsAt.push (paramName, pos)
+      pos := pos + 1
       if paramName ∉ targetVarsList then
         outerParams := outerParams.push (mkIdent paramName)
         paramTypes := paramTypes.push paramTypeSyntax
@@ -392,8 +408,8 @@ def mkConstrainedProducerMutualPieces
         -- Basalt's blanket `Arbitrary → ArbitrarySized` instance means the fueled binder still accepts a
         -- hand-written unfueled instance, so it is the weaker requirement.
         let producerUnconstrainedClass := basaltUnconstrainedClass useBasalt producerSort
-        #[producerUnconstrainedClass, ``DecidableEq]
-    let defTypeParamInstances ← mkTypeClassInstanceBinders typeParams typeClasses
+        everyParam typeParamsAt #[producerUnconstrainedClass, ``DecidableEq]
+    let defTypeParamInstances ← mkTypeClassInstanceBindersAt typeParamsAt typeClasses
 
     -- Emit the def with ∀ type (supports instance binders inline)
     -- One ident for declaration and reference. `globalDefName` is a *simple* name with the declaring
@@ -453,7 +469,7 @@ def mkConstrainedProducerMutualPieces
     let callExpr ← `($defIdent $callArgs*)
     let instTypeClasses := match requiredTypeClasses with
       | some tcs => tcs
-      | none => match deriveSort with
+      | none => everyParam typeParamsAt <| match deriveSort with
         | .Checker | .Theorem => #[``Enum, ``DecidableEq]
         | _ => match producerSort with
           -- Must agree with `defTypeParamInstances` above: under Basalt a type parameter needs a
@@ -465,7 +481,7 @@ def mkConstrainedProducerMutualPieces
           | .Enumerator => #[basaltUnconstrainedClass useBasalt .Enumerator, ``DecidableEq]
     let instCmd ← match deriveSort with
       | .Checker | .Theorem => do
-        let arbitraryTypeParamInstances ← mkTypeClassInstanceBinders typeParams instTypeClasses
+        let arbitraryTypeParamInstances ← mkTypeClassInstanceBindersAt typeParamsAt instTypeClasses
         `(command|
           instance $arbitraryTypeParamInstances:bracketedBinder* : $decOptTypeclass (@$(mkIdent inductiveName) $args*) where
             $unqualifiedDecOptFn:ident := fun $freshSizeIdent => $callExpr)
@@ -482,7 +498,7 @@ def mkConstrainedProducerMutualPieces
           | true, .Enumerator => unqualifiedEnumForFn
           | false, .Generator => unqualifiedArbitrarySizedSTFn
           | false, .Enumerator => unqualifiedEnumSizedSTFn
-        let arbitraryTypeParamInstances ← mkTypeClassInstanceBinders typeParams instTypeClasses
+        let arbitraryTypeParamInstances ← mkTypeClassInstanceBindersAt typeParamsAt instTypeClasses
         if useBasalt then
           -- The leaf size is the worker's `initSize`; the search's size is its `size`.
           -- Proved complete, the instance runs its worker at fuel `size + 1`: every recursive call

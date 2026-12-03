@@ -220,6 +220,26 @@ def syntacticContra (g : MVarId) : MetaM Bool := g.withContext do
   for (p, hn) in negs do
     if let some hp := seen[p]? then
       g.assign (← mkAbsurd (← g.getType) (mkFVar hp) (mkFVar hn)); return true
+  -- `¬ P` where a constructor of `P` with no premises proves it (`¬ BothLit (lit a) (lit b)`)
+  for (p, hn) in negs do
+    let some c := p.getAppFn.constName? | continue
+    let some (.inductInfo ii) := (← getEnv).find? c | continue
+    unless ← isProp p do continue
+    for ctor in ii.ctors do
+      let s ← saveState
+      let ok ← try
+          let cv ← mkConstWithFreshMVarLevels ctor
+          let (mvs, _, concl) ← forallMetaTelescopeReducing (← inferType cv)
+          if ← mvs.anyM fun m => do isProp (← inferType m) then pure false
+          else if ← isDefEq concl p then
+            let pf ← instantiateMVars (mkAppN cv mvs)
+            if pf.hasExprMVar then pure false
+            else
+              g.assign (← mkAbsurd (← g.getType) pf (mkFVar hn)); pure true
+          else pure false
+        catch _ => pure false
+      if ok then return true
+      s.restore
   return false
 
 /-- `x`, or `false` with the state restored if it fails or runs out of its heartbeats (a runtime
@@ -356,9 +376,17 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
     return (g, ← headKind ty, ty.hasExprMVar)
   -- Equations first, since they fix values; then decompositions; then calls; a bound waits until
   -- the choices have fixed it.
+  -- A producer whose program mentions an output still to be produced waits for the calls that fix
+  -- it: its completeness instance cannot be found at a metavariable.
+  let readyProducer (g : MVarId) : MetaM Bool := do
+    let ty ← instantiateMVars (← g.getType)
+    if ty.isAppOf ``Specimen.Correctness.Produces && ty.getAppNumArgs ≥ 2 then
+      return !(ty.getArg! (ty.getAppNumArgs - 2)).hasExprMVar
+    return false
+  let ready ← kinds.filterM fun (g, k, _) => if k == "produces" then readyProducer g else pure false
   let pick := (kinds.find? (·.2.1 == "eq")) <|> (kinds.find? (·.2.1 == "true")) <|>
     (kinds.find? (·.2.1 == "and")) <|> (kinds.find? (·.2.1 == "ex")) <|>
-    (kinds.find? (·.2.1 == "or")) <|> (kinds.find? (·.2.1 == "produces")) <|>
+    (kinds.find? (·.2.1 == "or")) <|> ready.head? <|> (kinds.find? (·.2.1 == "produces")) <|>
     (kinds.find? fun (_, _, mv) => !mv) <|> kinds.head?
   let tp' ← IO.monoNanosNow
   (if reachStatsOn then bump "prelude_us" ((tp' - tp) / 1000) else pure () : IO Unit)
