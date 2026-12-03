@@ -128,7 +128,7 @@ instance : ArbitrarySizedHits String := arbitrary_hits
 /-- A checker's search over the unconstrained values of `α` (`CheckerSearchAll`, for a premise's
 witness its inputs do not fix) accepts a value the draw reaches at the leaf size and the rest of the
 check accepts: the completeness counterpart of `checkerSearchAll_accepts`. -/
-theorem checkerSearchAll_ok {α : Type} [Basalt.ArbitrarySized α] [ArbitrarySizedHits α]
+theorem checkerSearchAll_ok {α : Type} [Basalt.ArbitrarySized α] [Basalt.SizeBounded α] [ArbitrarySizedHits α]
     [ArbitrarySizedComplete α] {x : α} {l : Nat} (hl : ArbitrarySizedComplete.bound x ≤ l)
     {k : α → Except GenError Bool} (hk : k x = .ok true) :
     Specimen.CheckerSearchAll.search (α := α) l k = .ok true :=
