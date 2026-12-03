@@ -289,7 +289,8 @@ instance : ArbitrarySizedSearch String := ⟨by arbitrary_search⟩
 /-- A checker's search over the unconstrained values of `α` (`CheckerSearchAll`, for a premise's
 witness its inputs do not fix) accepts only when the rest of the check accepts one of them. Read by
 `check_hyps` in a checker's soundness. -/
-theorem checkerSearchAll_accepts {α : Type} [Basalt.ArbitrarySized α] [ArbitrarySizedSearch α]
+theorem checkerSearchAll_accepts {α : Type} [Basalt.ArbitrarySized α] [Basalt.SizeBounded α]
+    [ArbitrarySizedSearch α]
     {l : Nat} {k : α → Except Plausible.GenError Bool}
     (h : Specimen.CheckerSearchAll.search (α := α) l k = .ok true) : ∃ a, True ∧ k a = .ok true :=
   search_accepts (ArbitrarySizedSearch.searchFinds l) (P := fun _ => True)
