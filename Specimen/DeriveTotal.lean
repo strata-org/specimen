@@ -3,6 +3,7 @@ import Specimen.Schedules
 import Specimen.Debug
 import Specimen.TotalFor
 import Specimen.SizeChange
+import Specimen.ModeProperty
 import Specimen.TotalTactic
 import Specimen.Scoring
 import Lean.Elab.Command
@@ -1408,29 +1409,7 @@ def modeBinders (key : SpecKey) (argNames : List Name) :
         binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent n) : $(← PrettyPrinter.delab ty))))
     return .ok (args, inputs, outputs, binders, recs, types, outLevel.normalize)
 
-/-- `isFiniteType`'s answers. They depend only on the type's declaration, so never go stale. -/
-initialize finiteTypeCache : IO.Ref (Std.HashMap Name Bool) ← IO.mkRef {}
-
-/-- Whether the type `n` is finite: `Bool`, or a non-recursive inductive without parameters or
-    indices whose fields all have finite types. Drawing a value of such a type is a finite search. -/
-partial def isFiniteType (n : Name) (visiting : List Name := []) : MetaM Bool := do
-  if n == ``Bool then return true
-  if let some b := (← finiteTypeCache.get)[n]? then return b
-  if visiting.contains n then return false
-  let r ← do
-    let some (.inductInfo ii) := (← getEnv).find? n | pure false
-    if ii.numParams != 0 || ii.numIndices != 0 || ii.isRec || !ii.levelParams.isEmpty then pure false else
-    ii.ctors.allM fun c => do
-      let ci ← getConstInfoCtor c
-      forallTelescopeReducing ci.type fun xs _ => xs.allM fun x => do
-        let ty ← whnf (← inferType x)
-        match ty with
-        | .const m [] => isFiniteType m (n :: visiting)
-        | _ => pure false
-  finiteTypeCache.modify (·.insert n r)
-  return r
-
-/-- An `AllValues` instance for the finite type `n` (`isFiniteType`), after those of its
+/-- An `AllValues` instance for the finite type `n` (`Specimen.isFiniteType`), after those of its
     fields' types, unless it has one: each constructor applied to every value of its fields. -/
 partial def allValuesCmds (n : Name) (seen : List Name := []) :
     TermElabM (Array (TSyntax `command)) := do
@@ -1528,7 +1507,7 @@ def finiteTypes (ms : Array Member) : CommandElabM (List Name) := do
     for r in m.rules do
       for st in r.steps do
         if let .Unconstrained _ (.NonRec (n, [])) _ := st then
-          if !finite.contains n && (← liftTermElabM (isFiniteType n)) then
+          if !finite.contains n && (← liftTermElabM (Specimen.isFiniteType n)) then
             finite := n :: finite
             for c in ← liftTermElabM (allValuesCmds n) do
               try elabCommand c catch e => logError e.toMessageData

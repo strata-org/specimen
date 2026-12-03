@@ -15,6 +15,7 @@ import Specimen.Utils
 import Specimen.Debug
 import Specimen.DeriveFloors
 import Specimen.DeriveTotal
+import Specimen.ScoringInversion
 import Plausible.Arbitrary
 
 import Lean.Elab.Command
@@ -648,8 +649,11 @@ def getScheduleForInductiveRelationConstructor
           | .lcons fstSchdM rest =>
           let (fstSchd, countSeen) ← fstSchdM
           let inputVarSet := Std.HashSet.ofList fixedVars
+          -- Scored without `unbounded`: this path derives no dependencies or total workers, so every
+          -- dependency would read as finite.
           let scoreSchedule := fun (steps : List ScheduleStep) => do
-            let stepScores ← steps.mapM fun step => bundle.stepScorer key depMemo inputVarSet step
+            let stepScores ← withOptions (·.setBool `specimen.emitTotal false) <|
+              steps.mapM fun step => bundle.stepScorer key depMemo inputVarSet step
             return bundle.scheduleScorer stepScores
           let mut countProcessed := 1
           let mut bestScore ← scoreSchedule fstSchd
@@ -1311,6 +1315,27 @@ private partial def synthExternalConstraints (indName : Name) (args : List Const
     try buildSynth 0 (.const indName indLevels) #[] 0
     catch _ => pure #[]
 
+/-- Whether some rule of `scheds` outputs a value it invents (`InductiveSchedule.inventsOutput`):
+    drawn unconstrained, matched out of such a value, or produced by a mode that invents it. A mode
+    not derived yet, or served by an existing instance, is taken not to invent. -/
+def schedulesInventOutput (memo : Std.HashMap SpecKey MemoEntry) (scheds : List (Name × Schedule)) :
+    Bool :=
+  scheds.any fun (_, (steps, sort)) =>
+    let outs := match sort with | .ProducerSchedule _ conc => conc | _ => []
+    let invented := steps.foldl (init := ({} : Std.HashSet Name)) fun acc st => match st with
+      | .Unconstrained n _ _ => acc.insert n
+      | .Match _ n p => if acc.contains n then (MExp.patternVars p).foldl (·.insert ·) acc else acc
+      | .SuchThat vs (.NonRec (rel, args)) ps =>
+        let outIdxs := vs.filterMap fun (n, _) =>
+          args.findIdx? fun a => match a with | .Unknown v => v == n | _ => false
+        let ds := match ps with | .Generator => DeriveSort.Generator | .Enumerator => .Enumerator
+        let invents := match memo[({ inductiveName := rel, outputIndices := outIdxs, deriveSort := ds } : SpecKey)]? with
+          | some (.done d) => d.inventsOutput
+          | _ => false
+        if invents then vs.foldl (fun a (n, _) => a.insert n) acc else acc
+      | _ => acc
+    outs.any fun o => (varsInConstructorExpr o).any invented.contains
+
 /-- A spec's type-class requirements: each class paired with the argument position of the type
     parameter it constrains. -/
 abbrev ParamConstraints := Array (Name × Nat)
@@ -1819,8 +1844,12 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
 
   -- 2. Non-inductive heads (e.g. LE.le, Not) — try to find an existing instance
   unless (← isInductive key.inductiveName) do
-    -- For non-inductives, check if a Decidable instance exists (gives DecOpt via [Decidable P] : DecOpt P)
-    let hasInstance ← try
+    -- For non-inductives, check if a Decidable instance exists (gives DecOpt via [Decidable P] : DecOpt P).
+    -- That only serves a check: a mode producing some arguments (`[a, a'] ← a < a'`) needs its own
+    -- producer instance.
+    let hasInstance ← if !key.outputIndices.isEmpty then
+        try instanceExistsFor key catch _ => pure false
+      else try
       Meta.withNewMCtxDepth do
         -- Build a proposition with metavar args and check Decidable
         let info ← getConstInfo key.inductiveName
@@ -1832,14 +1861,14 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
           t := .app t mv
         let result ← Meta.synthInstance? (← mkAppM ``Decidable #[t])
         pure result.isSome
-    catch _ => pure false
+      catch _ => pure false
     if hasInstance then
       let trivialSched : InductiveSchedule := { key, argNames := [], recFnName := `_, baseSchedules := [], recSchedules := [], score := default, alreadyExists := true }
       memo.modify (·.insert key (.done trivialSched))
       let bundle ← Scoring.getActiveScorerBundle
       return bundle.emptyScore
     else
-      memo.modify (·.insert key (.failed s!"{key.inductiveName} is not inductive and has no Decidable instance"))
+      memo.modify (·.insert key (.failed s!"{key.inductiveName} is not inductive and has no {if key.outputIndices.isEmpty then "Decidable" else "producer"} instance"))
       let bundle ← Scoring.getActiveScorerBundle
       return bundle.penaltyScore
 
@@ -1893,6 +1922,8 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
       let mut rec_ : List (Name × Schedule) := []
       let mut deps : Array ScheduleDep := #[]
       let mut ctorStats : List (Name × Nat × Nat × Score) := []
+      -- Constructors without a schedule, and why. A mode missing any rule fails to derive.
+      let mut dropped : Array MessageData := #[]
 
       for ctorName in indInfo.ctors do
         try
@@ -1926,10 +1957,14 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
           | none =>
             trace[specimen.droppedCtors] m!"dropped {ctorName} from {key.inductiveName}\
               {key.outputIndices} as {repr key.deriveSort}: no schedule found"
+            dropped := dropped.push m!"{ctorName}: no schedule found"
         catch e =>
-          -- Still dropped, as before; see `specimen.droppedCtors` for why this at least says so.
           trace[specimen.droppedCtors] m!"dropped {ctorName} from {key.inductiveName}\
             {key.outputIndices} as {repr key.deriveSort}: {e.toMessageData}"
+          dropped := dropped.push m!"{ctorName}: {e.toMessageData}"
+      unless dropped.isEmpty do
+        throwError m!"{key.inductiveName}{key.outputIndices} has no schedule for \
+          {MessageData.joinSep dropped.toList "; "}"
       return (base, rec_, deps, freshUnknowns.toList, freshRecFnName, ctorStats)
 
     let (base, rec_, deps, fNames, (rFnName, ctorStats)) := results
@@ -1955,8 +1990,15 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
       score := score
       derivationTimeUs := elapsed
       ctorStats := ctorStats
+      inventsOutput := schedulesInventOutput (← memo.get) (base ++ rec_)
     }
     memo.modify (·.insert key (.done indSched))
+    -- Store its finiteness for the scorer (`specimen.emitTotal`).
+    if Lean.Option.get (← getOptions) specimen.emitTotal &&
+        (key.deriveSort == .Checker || key.deriveSort == .Enumerator) then
+      let m ← memo.get
+      let v ← Specimen.finiteness.ofEntry (Specimen.finiteness.read m) key (some (.done indSched))
+      Specimen.finiteness.store memo key v
     return score
   catch e =>
     let msg ← e.toMessageData.toString
@@ -2566,6 +2608,11 @@ def compileSpecComponents (components : List (List SpecKey))
             compiledCodeMap := compiledCodeMap.insert key (defStr, instStr)
         catch e =>
           logWarning m!"Failed to compile {key.inductiveName}{key.outputIndices}{repr key.deriveSort}: {e.toMessageData}"
+      | some (.failed msg) =>
+        -- A mode that is used or requested but failed to derive (e.g. a rule with no schedule).
+        -- Report it: its callers would otherwise silently lack that rule.
+        if ← isInductive key.inductiveName then
+          logError m!"No schedule found for {key.inductiveName}{key.outputIndices} {repr key.deriveSort}: {msg}"
       | _ =>
         -- A non-inductive head (`LE.le`, `Not`, …) never has a schedule: the emitted code calls its
         -- `DecOpt` instance, which the existence check cannot always see with the arguments left open,
@@ -2871,6 +2918,71 @@ def emitSpecComponents
       let gens ← gens.filterM fun (w, _, _) => return !(← getEnv).contains (w ++ `complete)
       unless gens.isEmpty do hook gens
 
+/-- Under `specimen.emitTotal`, computes the finiteness (`Specimen.finiteness`) of every derived
+    checker and enumerator mode as a greatest fixpoint, starting from all finite.
+
+    A mode whose chosen schedule reads as unbounded chose it before that was known, so it is
+    re-derived; it is infinite only if it still reads so, and then the modes using it are checked
+    again. Modes already infinite that use a newly infinite one are re-derived once the finite ones
+    settle, if the roots still reach them. A fixpoint through the chosen schedules alone would not do:
+    a cycle with one member on an infinite schedule would be infinite throughout. -/
+private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (roots : List SpecKey) :
+    CommandElabM Unit := do
+  let isTotalKey (k : SpecKey) (e : MemoEntry) : Bool := match e with
+    | MemoEntry.done s => !s.alreadyExists && (k.deriveSort == .Checker || k.deriveSort == .Enumerator)
+    | _ => false
+  let finiteIn (m : Std.HashMap SpecKey MemoEntry) (k : SpecKey) : Bool := match m[k]? with
+    | some (MemoEntry.done s) => ((Specimen.finiteness.stored s).getD ⟨true⟩).finite
+    | _ => true
+  let mut pending := (← memo.get).toList.filterMap fun (k, e) => if isTotalKey k e then some k else none
+  -- Reset to finite: a value stored when a derivation finished may have read modes that finished
+  -- later, so a mode found infinite then may have had a finite alternative.
+  for k in pending do Specimen.finiteness.store memo k ⟨true⟩
+  let mut rederived : Nat := 0
+  -- Infinite modes whose schedules use a mode found infinite since; re-derived once the finite
+  -- modes settle (an infinite mode's choice changes no other mode's value).
+  let mut stale : Array SpecKey := #[]
+  for round in [:64] do
+    let mut found : List SpecKey := []
+    let keysBefore : Std.HashSet SpecKey := .ofList ((← memo.get).toList.map (·.1))
+    for k in pending do
+      let m ← memo.get
+      let wasFinite := finiteIn m k
+      if wasFinite then
+        let v ← liftTermElabM <| Specimen.finiteness.ofEntry (Specimen.finiteness.read m) k m[k]?
+        if v.finite then continue
+      memo.modify (·.erase k)
+      let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo
+      rederived := rederived + 1
+      let m ← memo.get
+      -- Read again: the search stored a value computed with its own entry unknown.
+      let v ← liftTermElabM <| Specimen.finiteness.ofEntry (Specimen.finiteness.read m) k m[k]?
+      Specimen.finiteness.store memo k v
+      if wasFinite && !v.finite then found := k :: found
+    let m ← memo.get
+    -- Modes that use one just found infinite, and modes a re-derivation brought in: the finite ones
+    -- are checked next round, the infinite ones become stale.
+    let users := m.toList.filterMap fun (k, e) =>
+      if isTotalKey k e && (!keysBefore.contains k || match e with
+        | MemoEntry.done s => (s.baseSchedules ++ s.recSchedules).any fun (_, (steps, _)) =>
+            steps.any fun st => (Specimen.ModeProperty.stepDeps st).any found.contains
+        | _ => false)
+      then some k else none
+    pending := users.filter (finiteIn m)
+    for k in users do
+      unless finiteIn m k || stale.contains k do stale := stale.push k
+    if pending.isEmpty && !stale.isEmpty then
+      -- Only the stale modes the roots reach under the current schedules; the rest wait until a
+      -- refreshed schedule reaches them.
+      let mut reach : Std.HashSet SpecKey := {}
+      for r in roots do reach := collectUsedDeps r m reach
+      pending := (stale.filter reach.contains).toList
+      stale := stale.filter (!reach.contains ·)
+    if Lean.Option.get (← getOptions) specimen.reportTotal then
+      logInfo m!"specimen.emitTotal: finiteness round {round + 1}: {found.length} found infinite, \
+        {pending.length} to check, {rederived} re-derived so far"
+    if pending.isEmpty then break
+
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do
   let attrKind ← liftMacroM (Lean.Elab.toAttributeKind stx[0])
@@ -2951,7 +3063,13 @@ def elabDeriveMutual : CommandElab := fun stx => do
           logInfo m!"specimen.cycleFixpoint: round {round + 1}: {keys.length} re-derived, \
             {changed.size} changed{if changed.isEmpty then "" else s!": {changed.toList.map fun k => s!"{k.inductiveName}{k.outputIndices}"}"}"
           if changed.isEmpty then break
+        let tFix0 ← IO.monoMsNow
+        if Lean.Option.get (← getOptions) specimen.emitTotal then
+          finitenessFixpoint memo <| specMeta.toList.map fun (indName, outIdxs, _, ds) =>
+            { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds }
         let tSearch ← IO.monoMsNow
+        if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
+          logInfo m!"⏱ finiteness fixpoint (ms): {tSearch - tFix0}, search before it {tFix0 - tStart}"
         -- DFS from roots to find actually-used deps
         let finalMemo ← memo.get
         let mut usedKeys : Std.HashSet SpecKey := {}

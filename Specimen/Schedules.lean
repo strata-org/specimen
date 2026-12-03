@@ -539,6 +539,12 @@ structure SpecScore where
 
 instance : Inhabited SpecScore := ⟨{}⟩
 
+/-- A mode property's value, type-erased (`Specimen.ModeProperty`). -/
+structure PropVal where
+  val : Dynamic
+
+instance : Repr PropVal := ⟨fun _ _ => "<property>"⟩
+
 /-- A complete derivation plan for one inductive at one output mode.
     Analogous to QuickChick's `inductive_schedule`. -/
 structure InductiveSchedule where
@@ -556,10 +562,16 @@ structure InductiveSchedule where
   score : Score
   /-- True if this spec already has an instance in the environment (no need to compile) -/
   alreadyExists : Bool := false
+  /-- Whether some rule invents its output instead of deriving it from the inputs (draws it
+      unconstrained, or gets it from a mode that invents it). Searching such a mode from a checker or
+      enumerator is generate-and-test (`fabrication`). -/
+  inventsOutput : Bool := false
   /-- Time taken to derive the full spec (in microseconds, includes dep derivation) -/
   derivationTimeUs : Nat := 0
   /-- Per-constructor stats: (name, time in μs, schedules considered, score) -/
   ctorStats : List (Name × Nat × Nat × Score) := []
+  /-- Mode property values computed for this schedule (`Specimen.ModeProperty`), by property name. -/
+  props : List (Name × PropVal) := []
   deriving Repr
 
 /-- Result of deriving a schedule, stored in the dependency memo. -/

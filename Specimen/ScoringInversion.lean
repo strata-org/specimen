@@ -37,6 +37,8 @@ deriving instance TypeName for InversionAwareScore
 
 instance : Ord InversionAwareScore where
   compare a b :=
+    -- `unbounded` first, as in `BudgetAwareScore`.
+    (compare a.base.unbounded b.base.unbounded).then <|
     (compare (a.base.selectivity + a.inversion) (b.base.selectivity + b.inversion)).then
       (compare a.base b.base)
 
@@ -116,11 +118,17 @@ def depBase (memo : Std.HashMap SpecKey MemoEntry) (k : SpecKey) : MetaM (Option
   | some (.done s) =>
     if provisional && bound then return none
     return some (Score.unwrap InversionAwareScore s.score).base
+  -- A mode that failed to derive is known, not unknown: no schedule can use it.
+  | some (.failed _) => return some Scorable.worst
   | _ => return none
 
 /-- `BudgetAwareScore`'s step scorer, reading the dependencies through `depBase`, with an unknown
 dependency taken at its best (`Total`, no fabrication): a lower bound for whatever it is derived to. -/
 def inversionAwareStepScorer : StepScorer InversionAwareScore := fun key memo inputVars step => do
+  let s ← inversionAwareStepScorer₀ key memo inputVars step
+  let unbounded ← unboundedSteps key memo step
+  return { s with base := { s.base with unbounded } }
+where inversionAwareStepScorer₀ : StepScorer InversionAwareScore := fun key memo inputVars step => do
   let isChecker := key.deriveSort == .Checker || key.deriveSort == .Enumerator
   match step with
   | .Unconstrained _ src _ =>
@@ -153,7 +161,11 @@ def inversionAwareStepScorer : StepScorer InversionAwareScore := fun key memo in
       | .NonRec (indName, _) =>
         let enumKey : SpecKey := { inductiveName := indName, outputIndices := outputIdxs,
                                    deriveSort := .Enumerator }
-        pure ((← depBase memo enumKey).map (·.fabrication) |>.getD 0)
+        -- Fabricated only if the producer invents the value it is asked for, not when it merely
+        -- searches internally. Another mode of the same relation counts as recursion, like `.Rec`.
+        discard <| depBase memo enumKey  -- recorded as a read, for provenance
+        if indName == key.inductiveName then pure 0 else
+        pure (match memo[enumKey]? with | some (.done d) => if d.inventsOutput then 1 else 0 | _ => 0)
     return { base := { density := depDensity, fabrication := if isChecker then producingFab else 0,
                        locality := localityOf key src, varDeps := varDeps } }
 
@@ -231,7 +243,10 @@ initialize do
     (fun ctors => match ctors with
       | [] => Scorable.uncoveredPenalty
       | _ => Scorable.bestOf (ctors.map Prod.snd))
-    (fun leaves => leaves.foldl Scorable.combine Scorable.empty)
+    (fun leaves =>
+      let s := leaves.foldl Scorable.combine Scorable.empty
+      -- The worst leaf's `fabrication`, as in `budgetAwareInductiveAggregator`.
+      { s with base := { s.base with fabrication := leaves.foldl (fun m l => max m l.base.fabrication) 0 } })
   registerScoringBundle { base with wholeScheduleScorer := some inversionAwareWholeScheduleScorer,
                                     incrementalScorer := some inversionAwareIncremental,
                                     pruneStrategy := .noPruning,
