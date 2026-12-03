@@ -176,6 +176,11 @@ register_option specimen.preferTotal : Bool := {
   descr := "draw a generator's premises that have total producers from them (TotalFor.run), not from their sized generators"
 }
 
+register_option specimen.matchTrees : Bool := {
+  defValue := false
+  descr := "join the derived checkers', enumerators' and generators' leading input matches into one `match` per input (the total workers' decision tree), the sort's combinator per arm, each size pool as today"
+}
+
 /-- When true, `derive_mutual` reports which checkers and enumerators got total workers, and why the
     others did not. -/
 register_option specimen.reportTotal : Bool := {
