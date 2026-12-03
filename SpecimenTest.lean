@@ -189,6 +189,7 @@ import SpecimenTest.Interp.DiagnoseTest
 import SpecimenTest.BasaltEmissionTest
 import SpecimenTest.BasaltPort.SizeBoundedTest
 import SpecimenTest.BasaltEnumeratorTest
+import SpecimenTest.CheckerSearchTest
 -- …and without `Specimen.Basalt`, Basalt stays unloaded and the flag asks for the import
 import SpecimenTest.BasaltNotImportedTest
 -- …and a dependency with only a hand-written Plausible generator is derived for Basalt, not missed
