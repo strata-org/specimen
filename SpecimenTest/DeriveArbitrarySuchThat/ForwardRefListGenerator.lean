@@ -2,6 +2,7 @@ import Plausible.Gen
 import Specimen.ArbitrarySizedSuchThat
 import Specimen.DeriveConstrainedProducer
 import Specimen.Basalt
+import Specimen.GeneratorCombinators
 
 /-!
 # Forward-referencing variable lists
@@ -168,7 +169,7 @@ set_option specimen.autoDeriveDeps true in
 set_option specimen.multiOutput true in
 set_option specimen.scoreType "Scoring.BoundedGradedScore" in
 set_option specimen.weightModifier "favorNonEmptyChain" in
-#guard_msgs(drop error, drop info) in
+#guard_msgs(drop info) in
 derive_mutual (∃ (l : List Var), Chain [] [] l)
 
 /-! ## Well-formedness theorems
@@ -416,16 +417,25 @@ theorem chain_refs_mem_keys {l : List Var} (h : Chain [] [] l) :
   · exact h2
 
 -- Validate the statements against the Specimen-derived generator before trusting
--- the proofs: draw many well-formed chains and check both invariants hold.
-def checkInvariants (n : Nat) (size : Nat := 8) : IO Unit := do
+-- the proofs: draw many well-formed chains and check both invariants hold. One seeded stream, so the
+-- check is the same at every build; a draw that fails (out of fuel) is counted, not fatal.
+def checkInvariants (n : Nat) (size : Nat := 8) (seed : Nat := 42) : IO Unit := do
+  let mut g := mkStdGen seed
   let mut badNodup := 0
   let mut badRefs := 0
+  let mut got := 0
   for _ in [:n] do
-    let l ← Gen.run (arbitrarySizedST (fun l => Chain [] [] l) size) size
+    let (r, g') := Gen.runFrom (arbitrarySizedST (fun l => Chain [] [] l) size) size g
+    g := g'
+    let .ok l := r | continue
+    got := got + 1
     let ks := keys l
     unless ks.Nodup do badNodup := badNodup + 1
     unless l.all (fun p => ks.contains p.2) do badRefs := badRefs + 1
-  IO.println s!"checked {n} chains: {badNodup} with duplicate keys, {badRefs} with a dangling reference"
+  -- Every chain must satisfy both, whatever the draw, so this asserts rather than reports; and some
+  -- draws must succeed, or there is nothing to check.
+  if got == 0 || badNodup + badRefs > 0 then
+    throw <| IO.userError s!"checked {got} of {n} chains: {badNodup} with duplicate keys, {badRefs} with a dangling reference"
 
 #eval checkInvariants 2000
 
