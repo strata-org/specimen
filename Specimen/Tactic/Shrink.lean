@@ -25,6 +25,59 @@ Both build breadth-capped `LazyList`s so the consumer forces only the candidates
 
 namespace Specimen.Tactic
 
+/-- `e` with each variable a `Match` step decomposed replaced, transitively, by its pattern. -/
+private partial def resolveCE (σ : List (Name × ConstructorExpr)) : ConstructorExpr → ConstructorExpr
+  | .Unknown x => match σ.lookup x with
+    | some t => resolveCE σ t
+    | none => .Unknown x
+  | .Ctor n args => .Ctor n (args.map (resolveCE σ))
+  | .FuncApp n args => .FuncApp n (args.map (resolveCE σ))
+  | .TyCtor n args => .TyCtor n (args.map (resolveCE σ))
+  | e => e
+
+/-- The schedule restated over the proposition's own variables, which are all a shrinker has.
+
+    A hypothesis with a constructor in an argument, `R (a :: m)`, is scheduled as a draw of a fresh
+    variable, `R va_m`, followed by a `Match` of `va_m` against `a :: m`. A candidate shrink binds
+    only `a` and `m`, so each fresh variable a `Match` decomposed is replaced by its pattern, giving
+    back `R (a :: m)`. A `SuchThat` step's outputs become the proposition's variables they resolve
+    to, which is what groups them for shrinking together.
+
+    `none` when some check still mentions a variable that is not the proposition's (a `Match` on one
+    of its own variables binds new ones): the caller then emits no shrinks rather than code that
+    does not elaborate. -/
+def resolveForShrinking (steps : List ScheduleStep) (sort : ScheduleSort) (varNames : List Name) :
+    Option (List ScheduleStep × ScheduleSort) := do
+  let σ : List (Name × ConstructorExpr) := steps.filterMap fun
+    | .Match _ x pat => if varNames.contains x then none else some (x, constructorExprOfPattern pat)
+    | _ => none
+  let hyp (h : HypothesisExpr) : HypothesisExpr := (h.1, h.2.map (resolveCE σ))
+  let src : Source → Source
+    | .NonRec h => .NonRec (hyp h)
+    | s => s
+  let own (h : HypothesisExpr) : Bool :=
+    h.2.all fun a => (Schedules.varsInConstructorExpr a).all varNames.contains
+  let mut out : Array ScheduleStep := #[]
+  for step in steps do
+    match step with
+    | .SuchThat vs s ps =>
+      let outs := vs.flatMap fun (v, ty) =>
+        if varNames.contains v then [(v, ty)]
+        else (Schedules.varsInConstructorExpr (resolveCE σ (.Unknown v))).filter varNames.contains
+          |>.map (·, none)
+      let s := src s
+      if let .NonRec h := s then if !own h then none
+      out := out.push (.SuchThat outs s ps)
+    | .Check s pol =>
+      let s := src s
+      if let .NonRec h := s then if !own h then none
+      out := out.push (.Check s pol)
+    | st => out := out.push st
+  let sort ← match sort with
+    | .TheoremSchedule c tc => if own (hyp c) then some (.TheoremSchedule (hyp c) tc) else none
+    | s => some s
+  return (out.toList, sort)
+
 /-- Compiles a `validShrinks` function from the theorem schedule.
     For each variable position, tries `Shrinkable.shrink` on that variable,
     then walks the schedule steps in order: for each `SuchThat`/`Check` step,
@@ -33,6 +86,9 @@ namespace Specimen.Tactic
 def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
     (defName : Name) (varNames : List Name) (varTypes : List Expr) (breadth : Nat)
     : TermElabM (TSyntax `command) := do
+  -- Restated over the proposition's variables; where that fails, no candidate is accepted (the
+  -- empty schedule's conclusion check passes), so the counterexample is reported unshrunk.
+  let (steps, sort) := (resolveForShrinking steps sort varNames).getD ([], .CheckerSchedule)
   let breadthLit := Syntax.mkNumLit (toString breadth)
   let varTypeSyntaxes ← varTypes.mapM (fun ty => PrettyPrinter.delab ty)
   let tupleType ← match varTypeSyntaxes with
@@ -241,6 +297,9 @@ def compileValidShrinksDef (steps : List ScheduleStep) (sort : ScheduleSort)
 def compileShrinkDiagDef (steps : List ScheduleStep) (sort : ScheduleSort)
     (defName : Name) (varNames : List Name) (varTypes : List Expr) (breadth : Nat)
     : TermElabM (TSyntax `command) := do
+  -- Restated over the proposition's variables; where that fails, no candidate is accepted (the
+  -- empty schedule's conclusion check passes), so the counterexample is reported unshrunk.
+  let (steps, sort) := (resolveForShrinking steps sort varNames).getD ([], .CheckerSchedule)
   let breadthLit := Syntax.mkNumLit (toString breadth)
   let varTypeSyntaxes ← varTypes.mapM (fun ty => PrettyPrinter.delab ty)
   let tupleType ← match varTypeSyntaxes with

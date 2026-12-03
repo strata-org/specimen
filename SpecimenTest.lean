@@ -142,6 +142,7 @@ import SpecimenTest.StructuralFuelTest
 
 -- `specimen_test` command / `specimen` tactic
 import SpecimenTest.TacticTest
+import SpecimenTest.TacticBasaltTest
 
 
 

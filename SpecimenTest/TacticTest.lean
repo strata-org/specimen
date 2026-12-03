@@ -115,6 +115,18 @@ inductive Appended : List Nat → List Nat → List Nat → Prop where
 #guard_msgs (error, drop info, substring := true, drop warning) in
 specimen_test (min := 4) (∀ xs ys zs : List Nat, Appended xs ys zs → Appended ys xs zs)
 
+-- A hypothesis with a constructor in an argument: scheduled as a fresh list matched against
+-- `a :: m`, which the shrinker re-checks over `a` and `m` (it once referred to the fresh list).
+inductive EvLen : List Nat → Prop where
+  | nil : EvLen []
+  | cc : EvLen l → EvLen (a :: b :: l)
+
+-- Only the header is pinned: a greedy one-variable descent can stop at `m := [0, 0, 0]`, since
+-- removing one element at a time breaks the hypothesis, and where it stops depends on the draw.
+/-- error: Found counter-example! -/
+#guard_msgs (error, drop info, substring := true, drop warning) in
+specimen_test (∀ a : Nat, ∀ m : List Nat, EvLen (a :: m) → EvLen m)
+
 -- === C: Tree membership bug (false) — tree-valued counterexample ===
 inductive Tree where
   | leaf : Tree
@@ -165,5 +177,21 @@ set_option specimen.scoreType "Scoring.BoundedGradedScore" in
 #guard_msgs (error, drop info, substring := true, drop warning) in
 specimen_test (min:=0, tests := 0) (∀ (e : term) (τ : type) (e' : term),
   typing [] e τ → step e e' → typing [] e' τ)
+
+-- A result datatype need not occur in the quantified variables' types.
+inductive ResultOnly where
+  | out : Nat → ResultOnly
+
+def wrapResult (n : Nat) : ResultOnly := .out n
+
+/-- info: 10 tests passed -/
+#guard_msgs (info, drop warning, substring := true) in
+set_option specimen.emitBasalt false in
+specimen_test (min := 1, max := 4, tests := 10) (∀ n : Nat, wrapResult n = wrapResult n)
+
+/-- error: Found counter-example! -/
+#guard_msgs (error, drop info, drop warning, substring := true) in
+set_option specimen.emitBasalt false in
+specimen_test (min := 1, max := 4, tests := 10) (∀ n : Nat, wrapResult n = wrapResult (n + 1))
 
 end TacticTest

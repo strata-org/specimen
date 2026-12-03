@@ -3154,9 +3154,20 @@ def emitSpecComponents
   -- Proving in parallel, every definition first: adding one waits for the kernel to have checked every
   -- proof started before it, so definitions after a component's proofs would wait for them.
   let defsFirst := sound.isSome && Lean.Option.get (← getOptions) specimen.parallelProofs
+  -- A component an earlier command of this file emitted already: its workers are named after its
+  -- specs, so they exist. Its instances were not found by the search (a relation with a type
+  -- parameter is looked up generically), and emitting it again would redeclare them.
+  -- Decided before anything is emitted, so a component this command emits is not mistaken for one.
+  let emittedBefore ← compiledComponents.filterMapM fun (compMeta, defCmds, _) => do
+    if defCmds.isEmpty then return none
+    if ← compMeta.allM (fun (_, w) => do return (← getEnv).contains (← declared w)) then
+      return some (compMeta.map (·.2))
+    return none
+  let isEmittedBefore (compMeta : Array (SpecKey × Name)) : Bool :=
+    emittedBefore.contains (compMeta.map (·.2))
   if defsFirst then
     for (compMeta, defCmds, instCmds) in compiledComponents do
-      unless defCmds.isEmpty do emitDefs compMeta defCmds instCmds
+      unless defCmds.isEmpty || isEmittedBefore compMeta do emitDefs compMeta defCmds instCmds
   for (compMeta, defCmds, instCmds) in compiledComponents do
     -- A component derived before, by an earlier command, has its theorems already if it was proved.
     for (_, w) in compMeta do
@@ -3164,7 +3175,7 @@ def emitSpecComponents
         let s := (← declared w) ++ suffix
         if (← getEnv).contains s && !soundNames.contains s then
           soundNames := soundNames.push s
-    if defCmds.isEmpty then continue
+    if defCmds.isEmpty || isEmittedBefore compMeta then continue
     unless defsFirst do emitDefs compMeta defCmds instCmds
     -- A mutual block of checkers with the enumerators they search with, which call them back: each
     -- needs the other's law, so the enumerators are proved sound with the checkers, in one induction,

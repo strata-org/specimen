@@ -380,6 +380,16 @@ register_option specimen.shrinkDepth : Nat := {
   descr := "max greedy shrink steps (descent depth) per counterexample"
 }
 
+/-- Also log one line `specimen-verdict: {json}` per `specimen_test` or `specimen` run, for tools that
+    read the outcome rather than the message: the verdict (`pass`, `no_tests`, `counterexample`,
+    `spurious`, `counterexample_unverified`, `unschedulable`, `timeout`, `error`), the counts of
+    passed tests and of refuted, exhausted and aborted draws, the counterexample's values, and, for
+    the tactic, each hypothesis left out of the test and whether it holds at the counterexample. -/
+register_option specimen.verdict : Bool := {
+  defValue := false
+  descr := "log a machine-readable `specimen-verdict:` JSON line per specimen run"
+}
+
 /-- Seed for the random draws `specimen_test` and the `specimen` tactic make.
 
     Zero means draw a seed from the ambient RNG, so interactive use varies from run to run. Any

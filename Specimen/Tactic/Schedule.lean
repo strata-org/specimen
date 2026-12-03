@@ -157,6 +157,7 @@ def getTheoremSchedule (theoremType : Expr)
     Uses a custom epilogue that checks the conclusion and bundles the result with the var tuple. -/
 def compileTheoremDef (steps : List ScheduleStep) (sort : ScheduleSort)
     (recType : Expr) (defName : Name) (varNames : List Name) (varTypes : List Expr)
+    (basalt : Bool := false)
     : TermElabM (TSyntax `command) := do
   let fuelPrimeName := `fuel'
   let sizePrimeName := `size'
@@ -169,7 +170,24 @@ def compileTheoremDef (steps : List ScheduleStep) (sort : ScheduleSort)
     | vs => MExp.tupleOfList (fun e1 e2 => .MApp .allowImplicit (.MConst ``Prod.mk) [e1, e2]) vs vs[0]?
 
   -- Build a custom epilogue that checks the conclusion and returns (Bool × tuple)
-  let customEpilogue ← match sort with
+  let conclusionFuel : MExp :=
+    .MApp .allowImplicit (.MConst ``Nat.mul) [.MLit (.natVal 3), .MApp .allowImplicit (.MConst ``Nat.add) [.MId `size, .MLit (.natVal 1)]]
+  let customEpilogue ← if basalt then
+    -- Under Basalt the harness is a generator at `Specimen.Sampler`: no `Except` wrapper, and a
+    -- conclusion its checker could not decide is a labelled failure (`inconclusive`), not a pass.
+    match sort with
+    | .TheoremSchedule conclusion typeClassUsed =>
+      let conclusionMExp := MExp.hypothesisExprToMExp conclusion
+      let scrutinee :=
+        if typeClassUsed then MExp.decOptChecker conclusionMExp conclusionFuel else conclusionMExp
+      let pair (b : Name) := MExp.MApp .allowImplicit (.MConst ``Prod.mk) [MExp.MConst b, tupleMExp]
+      pure <| MExp.MMatch .allowImplicit scrutinee
+        [ (.CtorPattern ``Except.ok [.UnknownPattern ``true], .MRet (pair ``true))
+        , (.CtorPattern ``Except.ok [.UnknownPattern ``false], .MRet (pair ``false))
+        , (wildCardPattern, .MConst (Name.mkStr2 "Specimen" "inconclusive"))
+        ]
+    | _ => pure <| MExp.MRet (MExp.MApp .allowImplicit (.MConst ``Prod.mk) [MExp.MConst ``true, tupleMExp])
+  else match sort with
     | .TheoremSchedule conclusion typeClassUsed =>
       let conclusionMExp := MExp.hypothesisExprToMExp conclusion
       let scrutinee :=
@@ -192,12 +210,15 @@ def compileTheoremDef (steps : List ScheduleStep) (sort : ScheduleSort)
     | _ => pure <| MExp.MRet (.MApp .allowImplicit (.MConst ``Except.ok)
         [MExp.MApp .allowImplicit (.MConst ``Prod.mk) [MExp.MConst ``true, tupleMExp]])
 
-  -- Compile steps with the custom epilogue
-  let (body, _) ← (do
-    let sizeExpr : MExp := .MId sizePrimeName
-    let genMExp ← List.foldrM (fun step acc => scheduleStepToMExp step (.MId `initSize) acc recType fuelPrimeName sizeExpr `_theorem)
-      customEpilogue steps
-    mexpToTSyntax genMExp .Theorem).run #[]
+  -- Compile steps with the custom epilogue. Under Basalt the steps compile as a generator's do, so
+  -- a hypothesis is drawn from its `BacktrackGenFor` instance, an unconstrained variable from
+  -- `Basalt.ArbitrarySized`, and a failed match or check is a refutation (a discard).
+  let (body, _) ← withOptions (fun o => if basalt then o.setBool `specimen.emitBasalt true else o) do
+    (do
+      let sizeExpr : MExp := .MId sizePrimeName
+      let genMExp ← List.foldrM (fun step acc => scheduleStepToMExp step (.MId `initSize) acc recType fuelPrimeName sizeExpr `_theorem)
+        customEpilogue steps
+      mexpToTSyntax genMExp (if basalt then .Generator else .Theorem)).run #[]
 
   -- Build tuple type syntax (right-nested to match tupleOfList)
   let varTypeSyntaxes ← varTypes.mapM (fun ty => PrettyPrinter.delab ty)
@@ -215,6 +236,11 @@ def compileTheoremDef (steps : List ScheduleStep) (sort : ScheduleSort)
   let fuelIdent := mkIdent fuelPrimeName
   let initSizeIdent := mkIdent `initSize
   let sizeIdent := mkIdent `size
+  if basalt then
+    `(private def $defIdent ($fuelIdent : Nat) ($initSizeIdent : Nat) ($sizeIdent : Nat) :
+        $(mkIdent (Name.mkStr2 "Specimen" "Sampler")) (Bool × $tupleType) :=
+      $body)
+  else
   `(private def $defIdent ($fuelIdent : Nat) ($initSizeIdent : Nat) ($sizeIdent : Nat) :
       Plausible.Gen (Except Plausible.GenError (Bool × $tupleType)) :=
     $body)

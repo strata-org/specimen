@@ -22,7 +22,7 @@ namespace Specimen.Tactic
     definitions emitted for this proposition; sizes ramp from `minSize` to `maxSize` across
     `numTests` runs. `richOutput` also enables collecting the shrink-diagnostic tree, which
     only the infoview widget consumes. Yields
-    `IO (message, shrinkCount, shrinkTree)`.
+    `IO Specimen.TestReport`.
 
     The draws come from one stream started at `seed` and threaded through the run by
     `Gen.runFrom`, so a run is reproducible from that number alone. `reportSeed` adds it to a
@@ -31,7 +31,7 @@ namespace Specimen.Tactic
 def buildTestExpr (varNames : List Name) (varTypes : List Expr)
     (checkerIdent shrinksIdent diagIdent : TSyntax `term)
     (minSize maxSize numTests : Nat) (richOutput : Bool)
-    (seed : Nat) (reportSeed : Bool) :
+    (seed : Nat) (reportSeed : Bool) (basalt : Bool := false) :
     CommandElabM (TSyntax `term) := do
   -- Build per-variable labels: "  name : Type := " for the error message
   let varTypeSyntaxes ← liftTermElabM <| varTypes.mapM (fun ty => PrettyPrinter.delab ty)
@@ -59,6 +59,18 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
       parts := parts.push (← `($label ++ reprStr $proj))
     pure parts
   let nlLit := Syntax.mkStrLit "\n"
+  -- The counterexample's values, one `repr` per variable, for a caller that reads them back.
+  let reprsExpr ← liftTermElabM <| do
+    let mut parts : Array (TSyntax `term) := #[]
+    for i in [:varNames.length] do
+      let proj ← if varNames.length == 1 then pure cexIdent
+        else if i == 0 then `(($cexIdent).1)
+        else
+          let mut e := cexIdent
+          for _ in [:i - 1] do e ← `(($e).2)
+          if i == varNames.length - 1 then `(($e).2) else `(($e).2.1)
+      parts := parts.push (← `(reprStr $proj))
+    `([$parts,*])
   let formatExpr ← liftTermElabM <|
     formatParts.toList.tail!.foldlM (fun acc part => `($acc ++ $nlLit ++ $part)) formatParts[0]!
 
@@ -109,20 +121,46 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
   let seedLit := Syntax.mkNumLit (toString seed)
   -- A drawn seed is worth printing, since it is the only way back to the run that failed.
   let seedNote := Syntax.mkStrLit (if reportSeed then s!", seed {seed}" else "")
+  -- One draw of the checker, in the shape the loop classifies: the outer `Except` an abort, the
+  -- inner a discard. Under Basalt the checker is a `Specimen.Sampler`, run directly on the stream; a
+  -- refutation and a labelled failure are both discards, and an abort (which carries no next state)
+  -- advances the stream by one draw so the run continues.
+  -- The `Sampler` names are built unhygienically: this module does not import the Basalt path, so a
+  -- quoted name would not resolve here; it resolves in the file running the test, which does.
+  let resOk : Ident := mkIdent `_root_.Specimen.Sampler.Res.ok
+  let resRefute : Ident := mkIdent `_root_.Specimen.Sampler.Res.refute
+  let resFail : Ident := mkIdent `_root_.Specimen.Sampler.Res.fail
+  let resAbort : Ident := mkIdent `_root_.Specimen.Sampler.Res.abort
+  let stdNextFn : Ident := mkIdent `_root_.stdNext
+  let drawOnce : TSyntax `term ← liftTermElabM <| if basalt then
+    `(fun (sz : Nat) (specimen_g : $stdGenTy) =>
+        match ($checkerIdent) sz sz sz specimen_g with
+        | $resOk:ident (true, _) g => (Specimen.TestOutcome.pass, g)
+        | $resOk:ident (false, a) g => (Specimen.TestOutcome.counterexample a, g)
+        | $resRefute:ident g => (Specimen.TestOutcome.refuted, g)
+        | $resFail:ident _ g => (Specimen.TestOutcome.exhausted, g)
+        | $resAbort:ident _ => (Specimen.TestOutcome.aborted, ($stdNextFn specimen_g).2))
+  else
+    `(fun (sz : Nat) (specimen_g : $stdGenTy) =>
+        let (r, g) := $runFromFn (($checkerIdent) sz sz sz) sz specimen_g
+        (Specimen.TestOutcome.ofPlausible r, g))
   liftTermElabM <| `((do
     let mut successes : Nat := 0
     let mut discards : Nat := 0
+    let mut refuted : Nat := 0
+    let mut exhausted : Nat := 0
+    let mut aborted : Nat := 0
     -- One stream for the whole run, advanced by `Gen.runFrom` even when a draw dead-ends, so the
     -- tests explore different inputs and the run is reproducible from the seed alone.
     let mut specimen_rng : $stdGenTy := $mkStdGenFn $seedLit
     for i in List.range $numTestsLit do
       let sz := $minSizeLit + i * ($maxSizeLit - $minSizeLit) / $rampDenomLit
       -- A constrained generator that dead-ends yields `.error`, which counts as a discard.
-      let (genResult, specimen_rng_next) := $runFromFn (($checkerIdent) sz sz sz) sz specimen_rng
+      let (genResult, specimen_rng_next) := ($drawOnce) sz specimen_rng
       specimen_rng := specimen_rng_next
       match genResult with
-      | .ok (.ok (true, _)) => successes := successes + 1
-      | .ok (.ok (false, specimen_cex_raw)) =>
+      | Specimen.TestOutcome.pass => successes := successes + 1
+      | Specimen.TestOutcome.counterexample specimen_cex_raw =>
         let fuel := 3 * (sz + 1)
         -- Bounded backtracking over a LAZY candidate stream: `validShrinks` returns a
         -- `LazyList`, so `.head?`/`.take` force only what is consumed — candidate
@@ -166,10 +204,13 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
           else []
         let details := $formatExpr
         let msg := s!"Found counter-example!\n{details}\n({successes} tests passed, {discards} discarded, {shrinkCount} shrinks{$seedNote})"
-        return (msg, shrinkCount, shrinkTree)
-      | .ok (.error _) => discards := discards + 1
-      | .error _ => discards := discards + 1
-    return (s!"{successes} tests passed ({discards} discarded)", 0, [])
-    : IO (String × Nat × List (String × List (String × String × String)))))
+        return { message := msg, shrinks := shrinkCount, shrinkTree, counterexample := $reprsExpr,
+                 passed := successes, refuted, exhausted, aborted : Specimen.TestReport }
+      | Specimen.TestOutcome.refuted => discards := discards + 1; refuted := refuted + 1
+      | Specimen.TestOutcome.exhausted => discards := discards + 1; exhausted := exhausted + 1
+      | Specimen.TestOutcome.aborted => discards := discards + 1; aborted := aborted + 1
+    return { message := s!"{successes} tests passed ({discards} discarded)",
+             passed := successes, refuted, exhausted, aborted : Specimen.TestReport }
+    : IO Specimen.TestReport))
 
 end Specimen.Tactic
