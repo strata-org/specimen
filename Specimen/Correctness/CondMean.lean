@@ -92,7 +92,8 @@ theorem expect_searchWith_meanLe (f : A → ℝ≥0∞) (c : ℝ≥0∞) : ∀ (
     split
     · simp only [expect_finish_succ]; exact zero_le
     · rename_i g rest heq
-      have hg : MeanLe (g ()) f c := hall _ (pickDrop_mem heq)
+      -- The pair given: left to unification, `?p.2 () =?= g ()` exhausts the heartbeats.
+      have hg : MeanLe (g ()) f c := hall (_, g) (pickDrop_mem heq)
       have hrest : ∀ q ∈ rest, MeanLe (q.2 ()) f c := fun q hq => hall q (pickDrop_rest_sub heq q hq)
       -- The search's value past the first draw, at each outcome of it.
       let R (F : A → ℝ≥0∞) : Option (Except Exhaustion A) → ℝ≥0∞ := fun o => match o with
