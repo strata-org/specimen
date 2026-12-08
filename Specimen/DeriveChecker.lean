@@ -117,26 +117,19 @@ def deriveScheduledChecker' (_args : Array Expr)
   -- Obtain Lean's `InductiveVal` data structure, which contains metadata about the inductive relation
   let inductiveVal ← getConstInfoInduct inductiveName
 
-  -- Determine the type for each argument to the inductive
-  let inductiveTypeComponents ← getComponentsOfArrowType inductiveVal.type
-
-  -- To obtain the type of each arg to the inductive,
-  -- we pop the last element (`Prop`) from `inductiveTypeComponents`
-  let argTypes := inductiveTypeComponents.pop
   -- For now we fail if any argument is not a variable
   let argNames ← constrArgs.mapM
     (fun ident : Expr =>
       if ident.isFVar then
         ident.fvarId!.getUserName
       else throwError m!"{ident} is expected to be a variable.")
-  let argNamesTypes := argNames.zip argTypes
 
   -- Add the name & type of each argument to the inductive relation to the `LocalContext`
   -- Then, derive `baseProducers` & `inductiveProducers` (the code for the sub-producers
   -- that are invoked when `size = 0` and `size > 0` respectively),
   -- and obtain freshened versions of the output variable / arguments (`freshenedOutputName`, `freshArgIdents`)
   let (baseCheckers, inductiveCheckers, freshArgIdents, localCtx) ←
-    withLocalDeclsDND argNamesTypes (fun _ => do
+    withArrowTypeArgsDND inductiveVal.type argNames (fun _ => do
       let mut localCtx ← getLCtx
       let mut freshUnknowns := #[]
 
