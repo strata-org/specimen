@@ -42,8 +42,11 @@ theorem default (y : SGen α) : ReachesAll Inhabited.default y := fun a ha => by
 
 theorem choose (lo hi : Nat) (h : lo ≤ hi) :
     ReachesAll (RandomChoice.choose lo hi h) (RandomChoice.choose lo hi h : SGen _) := fun a ha => by
-  show some (.ok a) ∈
-    (ExceptT.lift (OptionT.lift (RandomChoice.choose lo hi h : SPMF _)) : SGen _).run.run.support
+  -- Unfolded on the generator alone: a `show` of the whole membership exhausts the heartbeats
+  -- unifying the two `support`s.
+  unfold Produces
+  rw [show (RandomChoice.choose lo hi h : SGen _) =
+    ExceptT.lift (OptionT.lift (RandomChoice.choose lo hi h : SPMF _)) from rfl]
   simp only [ExceptT.lift, ExceptT.run_mk, OptionT.lift, OptionT.run_map, OptionT.run_mk]
   rw [SPMF.mem_support_map_iff]
   exact ⟨some a, SPMF.mem_support_bind_iff.mpr ⟨a, ha, SPMF.mem_support_pure_iff.mpr rfl⟩, rfl⟩
