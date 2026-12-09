@@ -29,26 +29,26 @@ roots = ["Specimen", "Specimen.Interp", "Specimen.Basalt", "Specimen.Enum"]
 [[require]]
 name = "batteries"
 scope = "leanprover-community"
-rev = "66e469188fe07963e5cf666c7d4433f45b8131c5"
+rev = "b4b25a3886a16daacaf6615c2eea7170a6e8f458"
 
 [[require]]
 name = "plausible"
 scope = "leanprover-community"
-rev = "dfa4f38190d07c37e315953e08b90fe2d95b3c24"
+rev = "054b228ce0ac61d767c6e71ba73a24728f191b72"
 
 [[require]]
 name = "proofwidgets"
 scope = "leanprover-community"
-rev = "df72b022e558978a1c50264cfc4d7fec86fa8e04"
+rev = "2f0f3520daeac2d9310ff25b7a877a0e5cdaa203"
 
 # Basalt, for `specimen.emitBasalt`. It requires Mathlib, which comes with it: run `lake exe cache get`
 # after cloning to download Mathlib's build rather than compiling it (`lake update` runs it by itself). The batteries, plausible and
 # proofwidgets revisions above are the ones Mathlib's release pins; keep them in step with it.
 [[require]]
 name = "basalt"
-# Basalt `main`: the walk speedups and options the derived generators' completeness proofs use.
+# Basalt `main`, on Lean 4.36.
 git = "https://github.com/hgoldstein95/basalt"
-rev = "cbfffa75a4298021b79cd990230677641a7b60a2"
+rev = "a00e897eac585f66e8c8badfa2127195078afe09"
 
 # Benchmarks, in `bench/`. `lake build Bench` compiles them; nothing runs them by default. Each has an
 # executable for timing compiled code. See bench/README.md.

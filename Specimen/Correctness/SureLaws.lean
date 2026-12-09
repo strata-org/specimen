@@ -51,7 +51,8 @@ theorem sok_frequencyAux {gs : List (Nat × (Unit → SGen A))} (hall : ∀ p �
     simp only [frequencyAux]
     split
     · rename_i hlt
-      exact hall _ List.mem_cons_self (by simp only; omega)
+      -- The pair given: left to unification, `?p.2 () =?= x ()` exhausts the heartbeats.
+      exact hall (k, x) List.mem_cons_self (by simp only; omega)
     · exact ih (fun p hp => hall p (List.mem_cons_of_mem _ hp)) _ _
 
 theorem sok_frequency {gs : List (Nat × (Unit → SGen A))} (h : 0 < (gs.map Prod.fst).sum)
