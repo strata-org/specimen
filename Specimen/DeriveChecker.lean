@@ -171,7 +171,7 @@ def deriveScheduledChecker' (_args : Array Expr)
           -- (where each term represents a typeclass instance)
           let (subChecker, instances) ← StateT.run (s := #[]) (do
             let recType := unifyState.outputTypes.headD (mkConst ``Bool)
-            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) recType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName)
+            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) recType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName) (targetInductive := inductiveName)
             MExp.mexpToTSyntax mexp (deriveSort := .Checker))
 
           requiredInstances := requiredInstances ++ instances
@@ -201,9 +201,12 @@ def deriveScheduledChecker' (_args : Array Expr)
       -- For checkers with recursive constructors, add a failsafe to the base case:
       -- if no base constructor matches, return "unknown" (error) rather than "false",
       -- since a recursive constructor might succeed at a larger size.
+      -- Uses `outOfFuelError` (not `genericFailure`) so that `isInconclusiveError`
+      -- recognizes it as inconclusive; otherwise the failsafe reads as a definitive
+      -- "false" and the checker reports false negatives from partial enumeration.
       let baseCheckersWithFailsafe ← do
         if !recursiveCheckers.isEmpty then
-          let failsafe ← `((fun (_ : $(Lean.mkIdent ``Unit)) => $failFn $genericFailure))
+          let failsafe ← `((fun (_ : $(Lean.mkIdent ``Unit)) => $failFn $(mkIdent ``Gen.outOfFuelError)))
           pure (nonRecursiveCheckers.push failsafe)
         else
           pure nonRecursiveCheckers
@@ -261,9 +264,11 @@ def elabDeriveScheduledChecker : CommandElab := fun stx => do
     let genFormat ← liftCoreM (PrettyPrinter.ppCommand typeclassInstance)
 
     -- Display the code for the derived checker to the user
-    -- & prompt the user to accept it in the VS Code side panel
-    liftTermElabM $ Tactic.TryThis.addSuggestion stx
-      (Format.pretty genFormat) (header := "Try this checker: ")
+    -- & prompt the user to accept it in the VS Code side panel.
+    -- Suppressed under `set_option specimen.silent true`.
+    unless (← inSilentMode) do
+      liftTermElabM $ Tactic.TryThis.addSuggestion stx
+        (Format.pretty genFormat) (header := "Try this checker: ")
 
     -- Elaborate the typeclass instance and add it to the local context
     elabCommand typeclassInstance

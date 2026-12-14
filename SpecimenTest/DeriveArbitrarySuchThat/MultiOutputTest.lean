@@ -3,6 +3,7 @@ import Specimen.ArbitrarySizedSuchThat
 import Specimen.DeriveConstrainedProducer
 import Specimen.DeriveArbitrary
 import Plausible.Arbitrary
+import Specimen.Basalt
 
 /-! Test: derive constrained generators with multiple existential output variables. -/
 
@@ -25,8 +26,6 @@ derive_generator (fun n => ∃ a b, Split n a b)
 -- Verify the instance was created for the product type
 #guard_msgs(drop info) in
 #check (inferInstance : ArbitrarySizedSuchThat (Nat × Nat) (fun (a, b) => Split 5 a b))
-
-set_option trace.plausible.deriving.results true
 
 #guard_msgs(drop info) in
 derive_generator (∃ a n b, Split n a b)

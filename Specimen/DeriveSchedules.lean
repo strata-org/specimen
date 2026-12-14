@@ -618,7 +618,7 @@ the schedules. -/
    The snd and third elements combined should equal the set vars(hyp.fst)
 -/
 
-private partial def enumSchedules {α v} [BEq v] (vars : List v) (hyps : List (α × List (List v) × List v)) (env : List v)
+private partial def enumSchedules {α v : Type u} [BEq v] (vars : List v) (hyps : List (α × List (List v) × List v)) (env : List v)
   : LazyList (List (PreScheduleStep α v)) :=
   match hyps with
   | [] => pure (prune_empties [.InstVars <| vars.removeAll env])
@@ -693,7 +693,7 @@ in a canonical order always, thus dramatically reducing the size of the enumerat
 because hypotheses in different components cannot possibly depend on each other, so their ordering
 does not make a difference.
 -/
-private partial def enumSchedules' {α v} [BEq v] (vars : List v) (matchableVars : List v) (hypComps : List (List (α × List (List v) × List v))) (env : List v)
+private partial def enumSchedules' {α v : Type u} [BEq v] (vars : List v) (matchableVars : List v) (hypComps : List (List (α × List (List v) × List v))) (env : List v)
   : LazyList (List (PreScheduleStep α v)) :=
   match hypComps with
   | [] => pure (prune_empties [.InstVars <| vars.removeAll env])
@@ -776,7 +776,7 @@ in a canonical order always, thus dramatically reducing the size of the enumerat
 because hypotheses in different components cannot possibly depend on each other, so their ordering
 does not make a difference.
 -/
-private def enumSchedulesChunked {α v} [BEq v] [Hashable v] (vars : List v) (matchableVars : List v) (hypComps : List (LazyList (List (α × List (List v) × List v)))) (env : List v)
+private def enumSchedulesChunked {α v : Type u} [BEq v] [Hashable v] (vars : List v) (matchableVars : List v) (hypComps : List (LazyList (List (α × List (List v) × List v)))) (env : List v)
   : LazyList (List (PreScheduleStep α v)) :=
   -- Use HashSet for O(1) lookups instead of O(n) List.contains
   let envSet := Std.HashSet.ofList env
@@ -1241,6 +1241,80 @@ def possibleSchedules (ctorName : Name) (vars : List TypedVar) (hypotheses : Lis
     ((ReaderT.run . scheduleEnv) ∘ (fun (s,c) => return (← s.flatMapM <| preScheduleStepToScheduleStep ctorName, c)))
   lazySchedules
 
+/-- Premise orders pinned per `(mode, constructor)`, bypassing the branch-and-bound search for those
+    constructors.
+
+    Indices are into the constructor's premises in **declaration** order — the same basis the runtime
+    interpreter's `Plan` uses — so a plan measured there transfers without translation.
+
+    The point is not only determinism. Because the deriver *lowers* the pinned order itself, it mints
+    exactly the modes that order implies, so the interpreter's mode set and the compiled one coincide by
+    construction, and a weight book keyed on those modes cannot miss. Pinned constructors also skip the
+    search tree, and with it the speculative dependency derivation that the compile-time profile put at
+    ~60% of search self-time — modes derived only to score losing candidates, then discarded.
+
+    Partial by design: pin what was measured, let the search handle the rest. -/
+abbrev PinnedOrders := List (SpecKey × Name × List Nat)
+
+/-- The pinned order for one constructor of one mode, if any. -/
+def PinnedOrders.find? (p : PinnedOrders) (key : SpecKey) (ctorName : Name) : Option (List Nat) :=
+  (List.find? (fun (k, c, _) => k == key && c == ctorName) p).map (fun (_, _, o) => o)
+
+/-- Pinned orders in force for the current derivation.
+
+    Environment state rather than a parameter because the search is reached through several layers that
+    have no other reason to know about it, and rather than an `IO.Ref` because the environment is scoped:
+    a pin a file installs is in force for that file's derivations and is not written to the `.olean`, so
+    it cannot reach a module that imports it.
+
+    `asyncMode := .local` because the state is read and written at command elaboration level, where
+    there is a single branch; the mode that would reconcile branches is only needed for state set while
+    elaborating a declaration. -/
+initialize pinnedOrdersExt : EnvExtension PinnedOrders ←
+  registerEnvExtension (pure []) (asyncMode := .local)
+
+/-- The pinned orders in force. -/
+def getPinnedOrders [Monad m] [MonadEnv m] : m PinnedOrders :=
+  return pinnedOrdersExt.getState (← getEnv)
+
+/-- Put `ps` in force for subsequent derivations in this file.
+
+    Exists so emitted pin tables (`PlanBook.toPinnedOrdersSource`) can be installed with a plain
+    `run_cmd PinnedOrders.install …` above the `derive_mutual`, without the emitted source having to
+    know where the orders are kept. -/
+def PinnedOrders.install [Monad m] [MonadEnv m] (ps : PinnedOrders) : m Unit :=
+  modifyEnv (pinnedOrdersExt.setState · ps)
+
+/-- The premise order the deriver actually **settled on**, for every (mode, constructor) it derived — in
+    the same declaration-order basis as `PinnedOrders`, so the list reads directly as a pin table.
+
+    This is how the runtime interpreter starts from the compile-time choice instead of from its own
+    default: `PlanBook.ofOrders` turns it into a book, and learning then perturbs only the constructors
+    that measure badly. Starting instead from `deriveModeIn`'s first resolvable plan makes the two
+    disagree for no reason the measurement can see: on Cedar's `HasType[0,3,4]` that default differs from
+    the deriver on 31 of 76 constructors, so "where did dynamic analysis beat static?" cannot be asked.
+
+    Always recorded, pinned or not: a pinned order is also the order that was settled on. The first
+    checks (`collectCheckedHypotheses`) lead the recorded order, because they lead the schedule. Reset
+    with `setChosenOrders []` before a derivation whose choices you want in isolation. -/
+initialize chosenOrdersExt : EnvExtension PinnedOrders ←
+  registerEnvExtension (pure []) (asyncMode := .local)
+
+/-- The orders the deriver settled on so far. -/
+def getChosenOrders [Monad m] [MonadEnv m] : m PinnedOrders :=
+  return chosenOrdersExt.getState (← getEnv)
+
+/-- Replaces the recorded orders, which `[]` resets. -/
+def setChosenOrders [Monad m] [MonadEnv m] (ps : PinnedOrders) : m Unit :=
+  modifyEnv (chosenOrdersExt.setState · ps)
+
+/-- Records `order` as what the search settled on for `ctorName` of `key`, replacing any order recorded
+    for that pair earlier. -/
+def recordChosenOrder [Monad m] [MonadEnv m] (key : SpecKey) (ctorName : Name) (order : List Nat) :
+    m Unit :=
+  modifyEnv (chosenOrdersExt.modifyState · (fun l =>
+    (key, ctorName, order) :: l.filter (fun (k, c, _) => !(k == key && c == ctorName))))
+
 /-- Find the best hypothesis ordering for one constructor, using the active
     scoring bundle as the objective function.
 
@@ -1258,8 +1332,6 @@ def possibleSchedules (ctorName : Name) (vars : List TypedVar) (hypotheses : Lis
        schedule found.
     4. When scoring encounters a sub-relation dependency not yet derived,
        invoke `deriveDep` to derive it on demand (populates the memo).
-    5. Apply dominance pruning: if the same set of bound variables was reached
-       before with a better score, skip.
 
     **Legacy path**: when `memoRef` is unavailable (e.g. standalone
     `derive_checker`), the caller falls back to `possibleSchedules` which uses
@@ -1277,7 +1349,24 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
     (bundle : Scoring.ScorerBundle) (memo : IO.Ref (Std.HashMap SpecKey MemoEntry))
     (key : SpecKey) (limit : Nat := 200000)
     (deriveDep : SpecKey → MetaM Unit := fun _ => pure ())
-    (delegableMap : DelegableMap := []) : MetaM (Option (List ScheduleStep × Score × Nat)) := do
+    (delegableMap : DelegableMap := [])
+    (nonlinearBlock : Nat × Nat := (0, 0))
+    : MetaM (Option (List ScheduleStep × Score × Nat)) := do
+  -- `hypotheses` is `declared ++ nonlinearEqs ++ funcCallEqs` (`linearizeAndFlatten`), but pins and
+  -- recorded orders use the **interpreter's** basis, `declared ++ funcCallEqs`: the interpreter handles a
+  -- non-linear conclusion variable as an equality check during lowering, not as a premise.
+  -- `nonlinearBlock = (start, count)` locates the equalities that exist only on this side. The two maps
+  -- below translate between the bases; with no non-linear variables both are the identity.
+  let (nlStart, nlCount) := nonlinearBlock
+  let toDeriver := fun (i : Nat) => if i < nlStart then i else i + nlCount
+  let isNonlinear := fun (j : Nat) => nlStart ≤ j && j < nlStart + nlCount
+  let toInterp := fun (j : Nat) => if j < nlStart then j else j - nlCount
+  let pinnedOrder := ((← getPinnedOrders).find? key ctorName).map (fun o =>
+    -- The non-linear equalities go *last*. By then every premise that could bind either side has run,
+    -- so each one is either a check (both sides bound) or produces the duplicate from the original —
+    -- which is exactly what the conclusion's repeated variable means. Placing one first could ask it to
+    -- produce from a side nothing has bound yet.
+    o.map toDeriver ++ (List.range nlCount).map (· + nlStart))
   -- 1. Build the ScheduleEnv — a reader-context carrying all the static parameters
   --    that schedule-step construction needs (variable types, hypothesis ordering,
   --    fixed/output classification, recursion info).
@@ -1316,7 +1405,7 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
       (step : PreScheduleStep HypothesisExpr Name) (_env : Std.HashSet Name) => do
     let typedStep := typePreScheduleStep nameTypeMap step
     let schedSteps ← (preScheduleStepToScheduleStep ctorName typedStep).run scheduleEnv
-    let stepScores := schedSteps.map fun s => bundle.stepScorer key memoState inputVarSet s
+    let stepScores ← schedSteps.mapM fun s => bundle.stepScorer key memoState inputVarSet s
     return stepScores
 
   -- Helper: process mode choices for one hypothesis (replicates processChoice logic)
@@ -1360,7 +1449,7 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
       | some (choice, _) => pure choice
 
   -- Helper: given a hypothesis ordering for one component, process it through
-  -- mode choices and return the resulting pre-schedule steps + final env
+  -- mode choices and return the resulting pre-schedule steps + final env.
   let processOrdering := fun (ordering : List (HypothesisExpr × List (List Name)))
       (env : List Name) (envSet : Std.HashSet Name) => do
     let constructedHyps := ordering.map (constructHypothesis typeVars delegableMap)
@@ -1380,15 +1469,11 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
         remaining := to_be_satisfied'
     return (sched, currentEnv, currentEnvSet)
 
-  -- Dominance pruning: tracks best score for each env state (sorted bound var set)
-  let envDominanceRef ← IO.mkRef ({} : Std.HashMap (List Name) Score)
-
   -- Helper: score an ordering via processChoice → ScheduleSteps → bundle.
-  -- Dominance: if this env state was reached before with a better score, return worstScore.
   -- On-demand: derives unknown deps before scoring.
   let scoreComponentOrdering := fun (env : List Name) (envSet : Std.HashSet Name)
       (ordering : List (HypothesisExpr × List (List Name))) => do
-    let (compSched, compEnv, _) ← processOrdering ordering env envSet
+    let (compSched, _, _) ← processOrdering ordering env envSet
     let typedSteps := compSched.map (typePreScheduleStep nameTypeMap)
     let schedSteps ← (typedSteps.flatMapM (preScheduleStepToScheduleStep ctorName)).run scheduleEnv
     -- On-demand dep derivation
@@ -1403,68 +1488,132 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
           unless m.contains depKey do deriveDep depKey
     -- Score
     let memoState ← memo.get
-    let score := bundle.scheduleScorer (schedSteps.map fun step => bundle.stepScorer key memoState inputVarSet step)
-    -- Dominance check (same structure as original: if dominated, signal pruning)
-    let envKey := compEnv.eraseDups |>.mergeSort (fun a b => compare a b |>.isLE)
-    let envDom ← envDominanceRef.get
-    match envDom[envKey]? with
-    | some prevBest =>
-      if bundle.isBetter prevBest score then return bundle.worstScore
-    | none => pure ()
-    envDominanceRef.modify fun m =>
-      match m[envKey]? with
-      | some prev => if bundle.isBetter score prev then m.insert envKey score else m
-      | none => m.insert envKey score
+    let score ← match bundle.wholeScheduleScorer with
+      | some wss => wss key memoState inputVarSet schedSteps
+      | none =>
+        let stepScores ← schedSteps.mapM fun step => bundle.stepScorer key memoState inputVarSet step
+        pure (bundle.scheduleScorer stepScores)
     return score
 
-  -- 4. Process SCC components sequentially using minTreePruningM per component
+  -- 4. Either honour a pinned premise order, or search for one.
   let mut accSched : List (PreScheduleStep HypothesisExpr Name) := []
   let mut accEnv : List Name := fixedVars
   let mut accEnvSet : Std.HashSet Name := Std.HashSet.ofList fixedVars
+  -- A pinned order supplies its own checks in place, so the `firstChecks` prefix is skipped: the
+  -- interpreter emits a `Check` at the premise's own position, and the point of pinning is to
+  -- reproduce a measured schedule exactly rather than a re-derived approximation of it.
+  let mut pinned := false
+  -- The hypotheses in the order the final schedule takes them, as recorded: first checks
+  -- (which lead the schedule), then each component's winning ordering. Replaced wholesale when pinned.
+  let mut chosenHyps : List HypothesisExpr := newCheckedHyps.reverse
 
-  for (_, tree) in componentTrees do
+  -- A pin that cannot apply is reported with `logError`, never `throwError`. The caller
+  -- (`deriveBestInductiveSchedule`) runs each constructor under `catch _ => pure ()`, so a throw here
+  -- does not fail the derivation — it **silently drops the constructor** from the generator. That is
+  -- how an earlier version lost `HasType.varContext` and its siblings: their pins had the wrong length
+  -- (the non-linear basis mismatch above), the check threw, and four constructors vanished with no
+  -- message, while the shrunken generator was reported as "pinned, at coverage parity". `logError`
+  -- fails the build loudly and the constructor falls back to the search.
+  let pinnedOrder ← match pinnedOrder with
+    | none => pure none
+    | some order =>
+      let n := hypotheses.length
+      if !multiOutput then
+        logError m!"pinned premise orders require `specimen.multiOutput`, which `derive_mutual` sets \
+          automatically. This derivation is running with it off — the single-output path, where the \
+          deriver also chooses per premise which unbound variables to produce versus generate \
+          unconstrained, so a premise order does not determine the schedule. That path is deprecated; \
+          use `derive_mutual`, or drop the pinned order. ({ctorName} falls back to the search.)"
+        pure none
+      -- Indices are into the constructor's premises in **declaration** order. They cannot index
+      -- `sortedHypotheses`, which `mkSortedHypothesesVariablesMap` reorders by total variable count.
+      else if !(order.length == n && (List.range n).all (fun i => order.contains i)) then
+        logError m!"pinned premise order for {ctorName} at {key.inductiveName}{key.outputIndices} \
+          must be a permutation of the constructor's {n - nlCount} premise(s) (plus {nlCount} \
+          non-linearity equalities, placed automatically); got {order}. Falling back to the search."
+        pure none
+      else pure (some order)
+
+  if let some order := pinnedOrder then
+    let entries := (order.filterMap (fun i => hypotheses[i]?)).map (fun h =>
+      (h, h.2.map variablesInConstructorExpr))
+    trace[specimen.pinnedOrders] m!"pinned {ctorName} at {key.inductiveName}{key.outputIndices} \
+      as {repr key.deriveSort}: premise order {order}"
+    let (compSched, compEnv, compEnvSet) ← processOrdering entries accEnv accEnvSet
+    accSched := compSched
+    accEnv := compEnv
+    accEnvSet := compEnvSet
+    pinned := true
+    chosenHyps := order.filterMap (fun i => hypotheses[i]?)
+
+  -- Emptied rather than guarded with `unless`, so the search loop below needs no reindentation.
+  let componentTrees := if pinned then [] else componentTrees
+  for (_sccGroup, tree) in componentTrees do
     if ← done.get then break
     -- Use minTreePruningM to find the best ordering for this component
     let componentDone ← IO.mkRef false
-    -- Tree yields List α where α = HypothesisExpr × List (List Name)
-    -- (the List Name from rawHypotheses is consumed as v for SCC edges)
     let componentBestRef ← IO.mkRef (none : Option (List (PreScheduleStep HypothesisExpr Name) × List Name × Std.HashSet Name × Score))
-    let componentWorst := bundle.worstScore
+    -- The ordering behind `componentBestRef`, kept in lockstep with it for the recorded order.
+    let componentOrderRef ← IO.mkRef ([] : List HypothesisExpr)
     let envSnapshot := accEnv
     let envSetSnapshot := accEnvSet
 
+    -- `none` is a bound that never prunes. A concrete seed can prune every leaf, since
+    -- additive score types (`DefaultScore.checks`) can exceed any finite constant.
     let _ ← SearchTree.minTreePruningM tree (scoreComponentOrdering envSnapshot envSetSnapshot)
-      bundle.isBetter componentWorst componentDone
+      bundle.isBetter (none : Option Score) componentDone
       fun (ordering, score) currentBest => do
+        -- Record before checking the limit: bailing first would leave `componentBestRef`
+        -- unset and drop this component's hypotheses.
+        let (compSched, compEnv, compEnvSet) ← processOrdering ordering envSnapshot envSetSnapshot
+        match ← componentBestRef.get with
+        | none =>
+          componentBestRef.set (some (compSched, compEnv, compEnvSet, score))
+          componentOrderRef.set (ordering.map Prod.fst)
+        | some (_, _, _, prevScore) =>
+          if bundle.isBetter score prevScore then
+            componentBestRef.set (some (compSched, compEnv, compEnvSet, score))
+            componentOrderRef.set (ordering.map Prod.fst)
         let c ← countRef.get
         countRef.set (c + 1)
         if c + 1 > limit then
           done.set true
           componentDone.set true
           return currentBest
-        -- Process this ordering through mode choices
-        let (compSched, compEnv, compEnvSet) ← processOrdering ordering envSnapshot envSetSnapshot
-        -- Track best for this component
-        match ← componentBestRef.get with
-        | none =>
-          componentBestRef.set (some (compSched, compEnv, compEnvSet, score))
-        | some (_, _, _, prevScore) =>
-          if bundle.isBetter score prevScore then
-            componentBestRef.set (some (compSched, compEnv, compEnvSet, score))
-        -- Return the score for pruning decisions
-        return if bundle.isBetter score currentBest then score else currentBest
+        return match currentBest with
+          | some cb => if bundle.isBetter score cb then some score else currentBest
+          | none => some score
 
-    -- Use the best ordering found for this component
+    -- Every yield records a best, so `none` means the tree produced no leaf at all.
     match ← componentBestRef.get with
-    | none => pure ()
+    | none =>
+      throwError "searchBestScheduleM: no schedule for a component of \
+        {key.inductiveName} (ctor {ctorName}, outputIndices {key.outputIndices}, \
+        deriveSort {repr key.deriveSort}) — the SCC search tree yielded no leaf."
     | some (compSched, compEnv, compEnvSet, _) =>
       accSched := accSched ++ compSched
       accEnv := compEnv
       accEnvSet := compEnvSet
+      chosenHyps := chosenHyps ++ (← componentOrderRef.get)
+
+  -- Record the settled order in declaration-index form. Hypotheses are matched back to positions by
+  -- equality, taking the first unused match, so a constructor with two identical premises still gets a
+  -- permutation. Anything that fails to map cleanly is not recorded rather than recorded wrong.
+  let (declOrder, _) := chosenHyps.foldl (fun (acc, used) h =>
+    match hypotheses.zipIdx.find? (fun (h', i) => h' == h && !used.contains i) with
+    | some (_, i) => (acc ++ [i], used ++ [i])
+    | none => (acc, used)) (([] : List Nat), ([] : List Nat))
+  -- Recorded in the interpreter's basis, like pins: the non-linear equalities are dropped (the
+  -- interpreter has no premise for them) and later indices shift down past them.
+  if declOrder.length == hypotheses.length then
+    let interpOrder := (declOrder.filter (fun j => !isNonlinear j)).map toInterp
+    recordChosenOrder key ctorName interpOrder
 
   -- 5. Build final schedule: firstChecks + component schedules + remaining vars
   let remainingUninstantiated := remainingVarNames.filter (!accEnvSet.contains ·)
-  let finalPreSteps := (PreScheduleStep.Checks newCheckedHyps.reverse :: accSched ++
+  let preChecks : List (PreScheduleStep HypothesisExpr Name) :=
+    if pinned then [] else [PreScheduleStep.Checks newCheckedHyps.reverse]
+  let finalPreSteps := (preChecks ++ accSched ++
     prune_empties [.InstVars remainingUninstantiated]).map (typePreScheduleStep nameTypeMap)
 
   -- Convert to ScheduleSteps
@@ -1485,7 +1634,7 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
   -- 7. Score using the bundle with up-to-date memo
   let memoState ← memo.get
   let fullScore := bundle.scheduleScorer
-    (scheduleSteps.map fun step => bundle.stepScorer key memoState inputVarSet step)
+    (← scheduleSteps.mapM fun step => bundle.stepScorer key memoState inputVarSet step)
   bestRef.set (some (scheduleSteps, fullScore))
 
   let count ← countRef.get

@@ -12,6 +12,7 @@ import SpecimenTest.DeriveEnum.DeriveSTLCTermTypeEnumerators
 set_option specimen.autoDeriveDeps true
 set_option specimen.multiOutput true
 
+#guard_msgs(drop info) in
 derive_mutual enumerator
   (fun Γ τ => ∃ (e : term), typing Γ e τ)
 
@@ -109,6 +110,17 @@ mutual
             match e_1 with
             | term.Var x => DecOpt.decOpt (lookup Γ_1 x τ_1) initSize
             | _ => .ok Bool.false,
+            -- `typing.TAdd`: a sum has type `Nat` exactly when both operands do, so this branch has
+            -- to be here for the checker to accept well-typed sums.
+            fun _ =>
+            match τ_1 with
+            | type.Nat =>
+              match e_1 with
+              | term.Add e1 e2 =>
+                DecOpt.andOptList
+                  [aux_dec initSize size' Γ_1 e2 (type.Nat), aux_dec initSize size' Γ_1 e1 (type.Nat)]
+              | _ => .ok Bool.false
+            | _ => .ok Bool.false,
             fun _ =>
             match τ_1 with
             | type.Fun u_3 τ2 =>
@@ -143,5 +155,8 @@ derive_enumerator (fun Γ x => ∃ (τ : type), lookup Γ x τ)
 #guard_msgs(drop info) in
 derive_enumerator (fun Γ e => ∃ (τ : type), typing Γ e τ)
 
+-- Multi-output scheduling asks for a joint `EnumSizedSuchThat (term × type)` for the application
+-- rule, which nothing derives; `derive_enumerator` has no auto-derive to supply it.
+set_option specimen.multiOutput false in
 #guard_msgs(drop info) in
 derive_enumerator (fun Γ τ => ∃ (e : term), typing Γ e τ)

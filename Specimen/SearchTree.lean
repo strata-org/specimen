@@ -72,8 +72,9 @@ def enumDependencySatisfyingOrderingsTree {α v} [BEq α] [Repr α] [Repr v] [BE
 
 
 
+
 -- Prune tree with global best score state
-partial def pruneTreeWithScore {α σ} [LT σ] [Min σ] [DecidableRel (fun a b : σ => a < b)] (tree : LazyRoseTree α) (score : α → σ) (bestScore : σ) : Option (LazyRoseTree α × σ) :=
+partial def pruneTreeWithScore {α σ : Type u} [LT σ] [Min σ] [DecidableRel (fun a b : σ => a < b)] (tree : LazyRoseTree α) (score : α → σ) (bestScore : σ) : Option (LazyRoseTree α × σ) :=
 
   let nodeScore := score tree.val
   if nodeScore > bestScore then none else
@@ -97,7 +98,7 @@ partial def pruneTreeWithScore {α σ} [LT σ] [Min σ] [DecidableRel (fun a b :
     some (⟨tree.val, ⟨fun _ => prunedChildren.reverse⟩⟩, finalBest)
 
 -- Prune tree with global best score state
-partial def minTreePruning {α σ} [LT σ] [Min σ] [DecidableRel (fun a b : σ => a < b)] (tree : LazyRoseTree α) (score : α → σ) (bestScore : σ) : Option (α × σ) :=
+partial def minTreePruning {α σ : Type u} [LT σ] [Min σ] [DecidableRel (fun a b : σ => a < b)] (tree : LazyRoseTree α) (score : α → σ) (bestScore : σ) : Option (α × σ) :=
 
   let nodeScore := score tree.val
   if nodeScore > bestScore then none else
@@ -500,14 +501,19 @@ def enumDependencySatisfyingOrderingsWithAdvancedPruning {α v} [BEq α] [Repr �
     Explores best-first (children sorted by score), prunes when partial score exceeds best.
     - `score`: monadic scoring function (may trigger on-demand dep derivation)
     - `isBetter`: returns true if first arg is strictly better than second
+    - `bestScore`: the current bound; `none` never prunes and is the initial seed. A
+      concrete seed can prune every leaf, since additive score types (`DefaultScore.checks`
+      accumulates across the dependency DAG) can exceed any finite constant.
     - `done`: IO.Ref flag; consumer sets to `true` to stop exploration
     - `yield`: callback receiving (leaf value, its score) and current best; returns updated best -/
 partial def minTreePruningM [Monad m] [MonadLiftT BaseIO m] {α σ : Type}
-    (tree : LazyRoseTree α) (score : α → m σ) (isBetter : σ → σ → Bool) (bestScore : σ)
-    (done : IO.Ref Bool) (yield : (α × σ) → σ → m σ) : m σ := do
+    (tree : LazyRoseTree α) (score : α → m σ) (isBetter : σ → σ → Bool) (bestScore : Option σ)
+    (done : IO.Ref Bool) (yield : (α × σ) → Option σ → m (Option σ)) : m (Option σ) := do
   if ← liftM (m := BaseIO) done.get then return bestScore
   let nodeScore ← score tree.val
-  if isBetter bestScore nodeScore then return bestScore
+  match bestScore with
+  | some b => if isBetter b nodeScore then return bestScore
+  | none => pure ()
   let children := tree.children.get
   if children.isEmpty then
     yield (tree.val, nodeScore) bestScore

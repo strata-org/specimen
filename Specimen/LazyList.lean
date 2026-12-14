@@ -40,15 +40,19 @@ def fromList (l : List α) : LazyList α :=
 instance [Repr α] : Repr (LazyList α) where
   reprPrec l _ := repr l.toList
 
-/-- Retrieves a prefix of the `LazyList` (only the thunks in the prefix are evaluated) -/
+/-- Retrieves a prefix of the `LazyList` (only the thunks in the prefix are evaluated).
+
+    `acc` is built up by prepending, so both base cases must reverse it — otherwise the "prefix"
+    comes back in reverse order, disagreeing with `toList` (see `toListAux`) and inverting the
+    small-elements-first ordering that makes an enumeration useful for minimal counterexamples. -/
 def take (n : Nat) (l : LazyList α) : List α := go n l []
   where
   go n l acc :=
   match n with
-  | .zero => acc
+  | .zero => acc.reverse
   | .succ n' =>
     match l with
-    | .lnil => acc
+    | .lnil => acc.reverse
     | .lcons x xs => go n' xs.get (x :: acc)
 
 /-- Get the first element of the list, if there is one. otherwise return `.none`. -/
@@ -131,16 +135,26 @@ def concat (l : LazyList (LazyList α)) : LazyList α :=
 /-- Round-robin concatenation of lazy enumerations: lazily takes one element from the back of each lazy enumeration in turn
     until there are no more to go, then starts at the head of the enumeration of enumerations. -/
 partial def roundRobinConcat (l : LazyList (LazyList α)) : LazyList α :=
-  let rec go (current : LazyList (LazyList α)) (queue : List (LazyList α)) : LazyList α :=
+  -- The queue of partly-consumed enumerations is the batched queue `front ++ back.reverse`: pop from
+  -- `front`, push onto `back`, and reverse `back` only when `front` runs out. This is the order a single
+  -- list with `queue ++ [x]` gives, but each push is O(1) rather than a walk of the whole queue, which is
+  -- what keeps combining `n` enumerations linear in the pushes rather than quadratic. The structure is
+  -- older than its analysis (Burton 1982; Hood and Melville 1981 for the real-time variant) and is
+  -- analysed as the batched queue in Okasaki, Purely Functional Data Structures, §5.2; the lazy
+  -- persistent queues there (banker's, physicist's) are not needed, since this queue is never shared.
+  let rec go (current : LazyList (LazyList α)) (front back : List (LazyList α)) : LazyList α :=
     match current with
     | lnil =>
-      match queue with
-      | [] => lnil
-      | q :: qs => go (lcons q ⟨fun _ => lnil⟩) qs
-    | lcons lnil rest => go rest.get queue
+      match front with
+      | q :: qs => go (lcons q ⟨fun _ => lnil⟩) qs back
+      | [] =>
+        match back with
+        | [] => lnil
+        | _ => go lnil back.reverse []
+    | lcons lnil rest => go rest.get front back
     | lcons (lcons a as) rest =>
-      lcons a ⟨fun _ => go rest.get (queue ++ [as.get])⟩
-  go l []
+      lcons a ⟨fun _ => go rest.get front (as.get :: back)⟩
+  go l [] []
 
 /-- Bind for `LazyList`s is just `concatMap` (same as the list monad) -/
 partial def bindLazyList (l : LazyList α) (f : α → LazyList β) : LazyList β :=
@@ -185,8 +199,8 @@ instance [Monad m] : ForIn m (LazyList α) α where
           | .yield b' =>
             go l'.get b' f
 
--- Test that take 3 only evaluates first 3 elements
-/--info: First 3: [item2, item1, item0]-/
+-- Test that take 3 only evaluates first 3 elements, and returns them in order
+/--info: First 3: [item0, item1, item2]-/
 #guard_msgs in
 #eval do
   let result : LazyList String :=
@@ -199,3 +213,9 @@ instance [Monad m] : ForIn m (LazyList α) α where
   pure ()
 
 end LazyList
+
+-- Round-robin order on an uneven input, including an empty enumeration: one element from each in turn,
+-- the partly-consumed ones re-queued in order. Pins the order the two-list queue must keep.
+/-- info: [1, 4, 5, 2, 6, 3] -/
+#guard_msgs in
+#eval (LazyList.roundRobinConcat (LazyList.fromList ([[1, 2, 3], [4], [], [5, 6]].map LazyList.fromList))).toList

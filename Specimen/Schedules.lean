@@ -308,6 +308,43 @@ partial def classifyAppArgs (e : Expr) : MetaM (List ConstructorExpr) := do
 
 end
 
+/-- Whether a constant denotes a **type** rather than a function that produces a value. -/
+def isTypeValuedConst (f : Name) : MetaM Bool := do
+  let some info := (← getEnv).find? f | return false
+  Meta.forallTelescopeReducing info.type fun _ result => return result.isSort
+
+/-- Reclassifies an application of a *type* as a `TyCtor` rather than a `FuncApp`.
+
+    `exprToConstructorExpr` reports any constant application it does not recognise as a constructor as a
+    `FuncApp`. That is right for `f x` and wrong for a type, and the difference is load-bearing:
+    `isTypeLevel` counts a `TyCtor` as carrying no runtime value, so `valueArgs` drops it, while a
+    `FuncApp` is a value-level argument that something has to produce.
+
+    Cedar's `Attr` is the case that matters. It is `abbrev Attr := String`, so `Map.mk`'s first *type*
+    argument reifies as `FuncApp Attr []`; `hasFuncApp` then sees a function application in the
+    conclusion, and `CtorSpec.linearize` lifts a **type** argument into a fresh *value* variable with an
+    `unk_2 = Attr` premise. Nothing can generate a value for a type, so every plan that pre-generates it
+    is unrunnable — which was the entirety of `Lub.record`'s plan space, three spurious variables and
+    three spurious equality premises deep. Classifying it correctly means no fresh variable is minted at
+    all, and the conclusion stays matchable.
+
+    **The compile-time deriver had the same bug, and it cost more there.** `containsFunctionCall`
+    recurses into constructor arguments, so `MapNotContainsKey a (Map.mk Attr _ rty)` looked like it
+    contained a function call; the map argument was forced to be bound first, and `rty` was generated
+    *unconstrained* — a random attribute list — instead of being produced by `MapNotContainsKey` and
+    destructured. On Cedar's `HasType` that affected every premise over a `Map`/`Set` keyed by `Attr`,
+    and was the largest single class of disagreement between the interpreter's lowering of the deriver's
+    own premise order and the schedule the deriver emitted. Applied inside `exprToHypothesisExpr` so the
+    two sides share one classification. -/
+partial def retypeTypeApps (e : ConstructorExpr) : MetaM ConstructorExpr := do
+  match e with
+  | .FuncApp f args =>
+    let args' ← args.mapM retypeTypeApps
+    if ← isTypeValuedConst f then return .TyCtor f args' else return .FuncApp f args'
+  | .Ctor c args => return .Ctor c (← args.mapM retypeTypeApps)
+  | .TyCtor c args => return .TyCtor c (← args.mapM retypeTypeApps)
+  | other => return other
+
 /-- Converts an `Expr` to a `HypothesisExpr` if it is a variable or application of type constructor or function to constructor expressions else throws.
   We also pass in the current constructor name, as a poor person's location info.
  -/
@@ -320,7 +357,7 @@ def exprToHypothesisExpr (ctor : Name) (e : Expr) : MetaM HypothesisExpr := do
     let env ← getEnv
     if env.isConstructor ctorName then throwError m!"exprToHypothesisExpr: In constructor {ctor}\nExpr {e} cannot have head term {ctorName} which is a constructor. Must be a function or inductive"
     let constructorArgs ← args.mapM exprToConstructorExpr
-    return (ctorName, constructorArgs.toList)
+    return (ctorName, ← constructorArgs.toList.mapM retypeTypeApps)
   else if e.isFVar then
     let name ← e.fvarId!.getUserName
     return (name, [])
@@ -446,11 +483,25 @@ structure SpecKey where
   inductiveName : Name
   outputIndices : List Nat
   deriveSort : DeriveSort
+  /-- The **rendered** type arguments this mode is instantiated at, for a polymorphic relation.
+
+      Part of the key because a polymorphic relation is a different generator at each instantiation:
+      `MapNotContainsKey` over `(EntityType, EntitySchemaEntry)` has to generate a different kind of key
+      than the same relation over `(Attr, Qualified CedarType)`, and Cedar's `HasType` closure genuinely
+      demands both. Without this the two collapse onto one mode and one of them silently gets the other's
+      schedule.
+
+      Rendered strings rather than expressions so the key stays `Hashable`; the *expressions* needed to
+      actually substitute travel alongside the key in `InterpEnv.deriveClosure`'s work queue, since they
+      belong to the call site rather than to the mode. Empty for a monomorphic relation, which is every
+      relation the compile-time pipeline produces — so this field is inert there. -/
+  typeArgs : List String := []
   deriving Repr, BEq, Hashable, Inhabited
 
 /-- Pretty-prints a SpecKey as a spec form like "fun τ => ∃ Γ e, typing Γ e τ".
     Requires knowing the inductive's arg types (number of args). -/
-def SpecKey.prettyPrint (key : SpecKey) (numArgs : Nat) : String :=
+def SpecKey.prettyPrint (key : SpecKey) (numArgs : Nat)
+    (constraints : Array Name := #[]) (typeParamIndices : Array Nat := #[]) : String :=
   let varPool := #["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]
   let (inputs, outputs, appArgs) := Id.run do
     let mut inputs : List String := []
@@ -464,7 +515,13 @@ def SpecKey.prettyPrint (key : SpecKey) (numArgs : Nat) : String :=
         inputs := inputs ++ [name]
       appArgs := appArgs ++ [name]
     (inputs, outputs, appArgs)
-  let inputsStr := if inputs.isEmpty then "" else s!"fun {String.intercalate " " inputs} => "
+  let constraintStr := if constraints.isEmpty || typeParamIndices.isEmpty then ""
+    else
+      let binders := typeParamIndices.toList.flatMap fun i =>
+        let varName := varPool.getD i s!"v{i}"
+        constraints.toList.map fun c => s!"[{c.getString!} {varName}]"
+      s!" {String.intercalate " " binders}"
+  let inputsStr := if inputs.isEmpty then "" else s!"fun {String.intercalate " " inputs}{constraintStr} => "
   let outputsStr := if outputs.isEmpty then "" else s!"∃ {String.intercalate " " outputs}, "
   let sortStr := match key.deriveSort with
     | .Generator => "[generator] "
@@ -603,7 +660,7 @@ def computeSpecSCC (usedKeys : List SpecKey) (memo : Std.HashMap SpecKey MemoEnt
       let allScheds := indSched.baseSchedules ++ indSched.recSchedules
       let deps := allScheds.flatMap (fun (_, (steps, _)) => collectNonRecDeps steps)
       let relDeps := deps.filter (fun d => d.kind == .relation || d.kind == .checker)
-      let depKeys := relDeps.map (fun d => SpecKey.mk d.inductiveName d.outputIndices d.deriveSort)
+      let depKeys := relDeps.map (fun d => SpecKey.mk d.inductiveName d.outputIndices d.deriveSort [])
       depKeys.filter (usedKeys.contains ·)
     | _ => []
   Lean.SCC.scc usedKeys successors
@@ -616,5 +673,28 @@ def scheduleUsesMutualCall (steps : List ScheduleStep) : Bool :=
     | .SuchThat _ (.MutRec ..) _ => true
     | .Check (.MutRec ..) _ => true
     | _ => false
+
+/-- Count how many size-consuming calls appear in a constructor's schedule steps.
+    Includes self-recursive, mutual-recursive, AND non-recursive calls to the same
+    inductive (any mode), since all produce values of the same type and should share
+    the size budget. Used for Haskell QuickCheck-style budget splitting: each child
+    gets `size / count`. See the "Generating Recursive Data Types" section of the
+    QuickCheck manual (www.cse.chalmers.se/~rjmh/QuickCheck/manual_body.html), where a
+    binary tree generator passes `n \`div\` 2` to each child so that size bounds the total
+    node count. We generalize beyond direct recursion: mutually recursive calls and
+    non-recursive calls to the same inductive (with a different mode) also consume the
+    budget, since they still use fuel to construct the target output rather than an
+    independent dependency. -/
+def countSizeConsumingCalls (targetInductive : Name) (steps : List ScheduleStep) : Nat :=
+  let isSameInductive (src : Source) : Bool :=
+    match src with
+    | .Rec .. | .MutRec .. => true
+    | .NonRec (indName, _) => indName == targetInductive
+  steps.foldl (fun acc step =>
+    match step with
+    | .Unconstrained _ src _ => if isSameInductive src then acc + 1 else acc
+    | .SuchThat _ src _ => if isSameInductive src then acc + 1 else acc
+    | .Check src _ => if isSameInductive src then acc + 1 else acc
+    | _ => acc) 0
 
 end Schedules

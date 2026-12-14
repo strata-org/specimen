@@ -267,6 +267,10 @@ def getScheduleSort (conclusion : HypothesisExpr)
 def linearizeAndFlatten
   (hypotheses : Array Expr) (conclusion : Expr) (outputIndices : List Nat) (localCtx : LocalContext) :
   UnifyM (Array Expr × Expr × List (Name × Expr) × LocalContext) := do
+  -- Normalise `n + k` indices to `Nat.succ` chains *before* deciding what is unmatchable, so that an
+  -- index written with arithmetic is matched as a pattern rather than linearized into an equality the
+  -- scheduler can only discharge by enumeration. See `normalizeNatSuccIndices`.
+  let conclusion := normalizeNatSuccIndices conclusion
   -- Phase 1: flatten function calls into fresh unknowns with equality hypotheses
   let funcAppExprs ← collectUnmatchableProperSubterms conclusion
   trace[plausible.deriving.arbitrary] m!"Unmatchable exprs: {funcAppExprs} In conclusion: {conclusion}"
@@ -478,6 +482,14 @@ def getScheduleForInductiveRelationConstructor
     -- Enter the updated `LocalContext` containing the fresh variable that was created when rewriting the conclusion
     withLCtx' updatedLocalCtx (do
       let hypothesisExprs := (← monadLift (updatedHypotheses.toList.mapM (exprToHypothesisExpr ctorName))).toArray
+      -- Where `linearizeAndFlatten`'s non-linearity equalities sit: straight after the declared premises,
+      -- before the function-call equalities. Told apart by their right-hand side — `fresh = original`
+      -- has a variable there, `fresh = f x` an application. Pinned and recorded premise orders are in
+      -- the interpreter's basis, which has no premise for these (see `searchBestScheduleM`).
+      let nonlinearBlock : Nat × Nat :=
+        let tail := (updatedHypotheses.toList.drop hypotheses.size)
+        let isNl := fun (e : Expr) => e.isAppOfArity ``Eq 3 && (e.getArg! 2).isFVar
+        (hypotheses.size, (tail.takeWhile isNl).length)
 
       trace[plausible.deriving.arbitrary] m!"Hypotheses to be ordered as HypothesisExprs: {updatedHypotheses}"
 
@@ -613,7 +625,7 @@ def getScheduleForInductiveRelationConstructor
             (recCall := recCall) (fixedVars := fixedVars) (recFnName := recFnName)
             (multiOutput := multiOutput) (bundle := bundle) (memo := ref)
             (key := key) (limit := limit) (deriveDep := deriveDep)
-            (delegableMap := delegableMap)
+            (delegableMap := delegableMap) (nonlinearBlock := nonlinearBlock)
           match result with
           | some (steps, score, count) => pure (steps, score, count)
           | none => throwError m!"Unable to compute any possible schedules (monadic path)"
@@ -628,16 +640,16 @@ def getScheduleForInductiveRelationConstructor
           | .lcons fstSchdM rest =>
           let (fstSchd, countSeen) ← fstSchdM
           let inputVarSet := Std.HashSet.ofList fixedVars
-          let scoreSchedule := fun (steps : List ScheduleStep) =>
-            let stepScores := steps.map fun step => bundle.stepScorer key depMemo inputVarSet step
-            bundle.scheduleScorer stepScores
+          let scoreSchedule := fun (steps : List ScheduleStep) => do
+            let stepScores ← steps.mapM fun step => bundle.stepScorer key depMemo inputVarSet step
+            return bundle.scheduleScorer stepScores
           let mut countProcessed := 1
-          let mut bestScore := scoreSchedule fstSchd
+          let mut bestScore ← scoreSchedule fstSchd
           let mut bestSchedule := fstSchd
           trace[plausible.deriving.results] m!"First Schedule: {ppScheduleSteps bestSchedule} \nScore: {bundle.reprScore bestScore}\nSchedules Considered: {repr countSeen}\nSchedules Processed: {repr countProcessed}"
           for schdM in rest.get do
             let (schd, countSeen) ← schdM
-            let score := scoreSchedule schd
+            let score ← scoreSchedule schd
             countProcessed := countProcessed + 1
             if bundle.isBetter score bestScore then
               bestSchedule := schd
@@ -687,6 +699,160 @@ def getProducerScheduleForInductiveConstructor
   (deriveDep : SpecKey → MetaM Unit := fun _ => pure ()) : UnifyM ScheduleResult :=
   getScheduleForInductiveRelationConstructor inductiveName ctorName inputNames deriveSort (some outputNamesTypesIndices) unknowns localCtx recFnName depMemo memoRef deriveDep
 
+
+/-- When `specimen.precomputeWeights` is set, partially evaluate a constructor weight
+    expression under the runtime `size` binder. `finalWeight` is a term mentioning the
+    runtime size variable `sizePrimeName` and, otherwise, only literals baked in at
+    elaboration time (the weight/modifier function, ctor name, output indices, derive
+    sort, per-mille badness `Nat`, `isRec`, and the base/rec/rec-call counts).
+
+    We elaborate it with `size` bound to a fresh free variable named `sizePrimeName`,
+    then `simp` it — unfolding the weight/modifier definitions (`unfoldNames`) and
+    running the default simprocs with `decide := true`, which folds away everything that
+    doesn't depend on `size` (quality buckets, name matches, count arithmetic — all closed
+    `Nat`/`Name` literals now that badness is a `Nat`) while preserving `if`/`match`
+    surface structure (unlike `Meta.reduce`, which normalizes a symbolic `if size == 0`
+    into a raw `Bool.rec` that fails to delaborate). We delaborate the residual back to a
+    term, reporting alongside it whether the residual folded all the way to a closed numeral.
+    `extraBinder` is a further `Nat` variable the term may mention (see `foldedWeight`, which
+    folds a weight modifier against a symbolic base). The `size` variable survives only where the original expression used it
+    (delaborated to the same `sizePrimeName` ident, which the surrounding generated code
+    binds); constructors that don't depend on `size` (e.g. base ctors, whose weight uses
+    size `0`) fold to a literal with no `size` reference. The residual is definitionally
+    equal to the input, so it is always well-typed; on the option being off, remaining
+    metavariables, or any elaboration/simp/delaboration failure we return the original
+    term unchanged. -/
+private def precomputeWeight (finalWeight : TSyntax `term) (sizePrimeName : Name)
+    (unfoldNames : List Name) (extraBinder : Option Name := none) :
+    TermElabM (TSyntax `term × Bool) := do
+  unless Lean.Option.get (← getOptions) specimen.precomputeWeights do
+    return (finalWeight, false)
+  try
+    withLocalDeclD sizePrimeName (mkConst ``Nat) fun _ => do
+    -- `extraBinder` is bound the same way, so a term mentioning it elaborates and the residual
+    -- delaborates back to an ident of the same name — which the caller then binds.
+    let withExtra : (Unit → TermElabM (TSyntax `term × Bool)) → TermElabM (TSyntax `term × Bool) :=
+      fun k => match extraBinder with
+        | none => k ()
+        | some n => withLocalDeclD n (mkConst ``Nat) fun _ => k ()
+    withExtra fun _ => do
+      let e ← Term.elabTermEnsuringType finalWeight (some (mkConst ``Nat))
+      Term.synthesizeSyntheticMVarsNoPostponing
+      let e ← instantiateMVars e
+      if e.hasMVar then return (finalWeight, false)
+      let mut thms : SimpTheorems ← getSimpTheorems
+      for n in unfoldNames do
+        thms ← thms.addDeclToUnfold n
+      let ctx ← Simp.mkContext (config := { decide := true }) (simpTheorems := #[thms])
+        (congrTheorems := ← getSimpCongrTheorems)
+      let (r, _) ← simp e ctx (simprocs := #[← Simp.getSimprocs])
+      return (← PrettyPrinter.delab r.expr, (r.expr.rawNatLit?.isSome || r.expr.nat?.isSome))
+  catch _ =>
+    return (finalWeight, false)
+
+/-- Emit a constructor's branch weight: `weightFn` applied to `args`, optionally passed through a
+    `CtorWeightModifier`, with both folded at elaboration time by `precomputeWeight`.
+
+    The two are folded in **separate** `simp` calls, and that is the whole point. Folding
+    `mod (weightFn …) …` in one call unfolds the modifier, which substitutes the base-weight
+    *expression* at every mention of its `base` parameter — and every modifier mentions `base`
+    twice (once to preserve a zero weight, once to scale it). A tuned recursive constructor then comes
+    out as
+
+        ((if size' = 0 then 0 else max 1 size' * 2).min 1).max
+          ((if size' = 0 then 0 else max 1 size' * 2) * 16000 / 1000)
+
+    recomputing the size-dependent base on every branch construction. Binding it in the emitted term
+    does not help: `simp` inlines both `let` (zeta, which `Simp.Config.zeta := false` does not stop
+    here) and `have` (`letFun`). So the base is kept out of the modifier's fold instead — the
+    modifier is folded against a *symbolic* `base`, which `simp` cannot inline — and the two
+    residuals are joined by a `have` afterwards.
+
+    When the base folds to a closed numeral (base constructors, whose weight is taken at size `0`)
+    there is nothing to share, so it is substituted in directly and the whole weight folds to one
+    literal. -/
+private def foldedWeight (weightFnIdent : Ident) (modifierIdent : Option Ident)
+    (args : Array (TSyntax `term)) (sizePrimeName : Name) : TermElabM (TSyntax `term) := do
+  let baseApp ← `($weightFnIdent $args*)
+  let (base, baseIsLit) ← precomputeWeight baseApp sizePrimeName [weightFnIdent.getId]
+  match modifierIdent with
+  | none => return base
+  | some modIdent =>
+    if baseIsLit then
+      let (w, _) ← precomputeWeight (← `($modIdent $base $args*)) sizePrimeName
+        [weightFnIdent.getId, modIdent.getId]
+      return w
+    let baseName := (← getLCtx).getUnusedName `baseW
+    let baseIdent := mkIdent baseName
+    let (modBody, _) ← precomputeWeight (← `($modIdent $baseIdent $args*)) sizePrimeName
+      [modIdent.getId] (extraBinder := baseName)
+    -- Sharing is only worth a binding if the residual actually uses the base more than once. An
+    -- arm that leaves the weight alone folds to `baseW` itself, and `have baseW := e; baseW` would
+    -- be strictly worse than `e`.
+    let rec uses : Syntax → Nat
+      | .ident _ _ n _ => if n == baseName then 1 else 0
+      | .node _ _ as => as.foldl (fun acc a => acc + uses a) 0
+      | _ => 0
+    if uses modBody ≤ 1 then
+      return ⟨modBody.raw.replaceM (m := Id) fun stx =>
+        if stx.isIdent && stx.getId == baseName then some base else none⟩
+    `(have $baseIdent := $base; $modBody)
+
+/-- One weighted branch of a derived generator. Basalt's `Backtrack.backtrack` takes its branches as
+    functions (`Nat × (Unit → G α)`), so under `specimen.emitBasalt` the producer is
+    wrapped in `fun (_ : Unit) => …` and only the branch `backtrack` selects is ever built. Plausible's
+    `backtrack` takes the generator itself.
+
+    The binder type is written out because under input dispatch the branch sits inside
+    `List.filterMap`, where it has no expected type, and `fun () => …` there leaves a universe
+    constraint unsolved (Cedar's `HasType`). -/
+private def weightedBranch (weight subProducer : TSyntax `term) : TermElabM (TSyntax `term) := do
+  if Lean.Option.get (← getOptions) specimen.emitBasalt then
+    `( ($weight, fun (_ : $(mkIdent ``Unit)) => $subProducer) )
+  else
+    `( ($weight, $subProducer) )
+
+/-- Whether this derive filters its generator branches by their input guard (`specimen.dispatchInputs`). -/
+private def dispatching (sort : DeriveSort) : CoreM Bool :=
+  return sort == .Generator && specimen.dispatchInputs.get (← getOptions)
+
+/-- Wrap one generator branch as `some branch`, or `if guard then some branch else none` when its schedule
+    starts with input matches (`MExp.inputGuard?`). Identity when not dispatching. -/
+private def guardIf (sort : DeriveSort) (steps : List ScheduleStep) (t : TSyntax `term) :
+    TermElabM (TSyntax `term) := do
+  if !(← dispatching sort) then return t
+  match ← MExp.inputGuard? steps with
+  | some g => `(if $g then some $t else none)
+  | none => `(some $t)
+
+/-- Under `specimen.emitBasalt`, a recursive constructor's branch for the `size = 0` pool, where it cannot
+    recurse: its conclusion matched against the inputs and, where it matches, `Specimen.truncated`
+    (`MExp.truncationToMExp`). Weight `1`, not the constructor's weight: the default weight function
+    gives a recursive constructor `0` at size `0`, and a branch of weight `0` is never tried, so it
+    could never say the search was cut short. `none` off the Basalt path, where the size-`0` pool is
+    the non-recursive constructors alone. -/
+private def truncationBranch (sort : DeriveSort) (steps : List ScheduleStep) (outputType : Expr)
+    (fuelPrimeName targetInductive : Name) : TermElabM (Option (TSyntax `term)) := do
+  unless Lean.Option.get (← getOptions) specimen.emitBasalt && sort == .Generator do return none
+  let (body, _) ← StateT.run (s := #[]) (do
+    let mexp ← MExp.truncationToMExp steps (.MId `initSize) outputType
+      (fuelPrimeName := fuelPrimeName) (targetInductive := targetInductive)
+    MExp.mexpToTSyntax mexp sort)
+  return some (← guardIf sort steps (← weightedBranch (← `(1)) body))
+
+/-- The branch list handed to `backtrack`: the guarded branches that pass, or the plain list when not
+    dispatching. When no branch has a guard, the plain list is emitted too — every entry would be `some`,
+    so the `filterMap` would cost a pass and filter nothing, and generators with nothing to dispatch on stay
+    byte-identical to what they were. -/
+private def producerListTerm (sort : DeriveSort) (xs : Array (TSyntax `term)) : TermElabM (TSyntax `term) := do
+  if !(← dispatching sort) then return ← `([$xs,*])
+  let unguarded : Option (Array (TSyntax `term)) := xs.mapM fun x =>
+    match x with
+    | `(some $t) => some t
+    | _ => none
+  match unguarded with
+  | some ts => `([$ts,*])
+  | none => `(List.filterMap (fun o => o) [$xs,*])
 
 /-- Produces an instance of a typeclass for a constrained producer (either `ArbitrarySizedSuchThat` or `EnumSizedSuchThat`).
     The arguments to this function are:
@@ -784,6 +950,7 @@ def deriveConstrainedProducer
 
       let mut nonRecursiveProducers := #[]
       let mut recursiveProducers := #[]
+      let mut truncationProducers := #[]
 
       let freshFuelPrimeName := localCtx.getUnusedName `fuel'
       let freshSizePrimeName := localCtx.getUnusedName `size'
@@ -797,6 +964,41 @@ def deriveConstrainedProducer
         | .Enumerator => `aux_enum
         | _ => `aux_dec)
 
+      -- === Scoring integration ===
+      -- Each constructor gets a runtime weight that controls how often it's chosen by
+      -- the backtracking combinator for this derive sort. The weight depends on:
+      --   1. The constructor's "badness" (a [0,1] float from the active ScorerBundle's
+      --      `scoreBadness` — its meaning depends on the scoring strategy, e.g. check
+      --      count, density category, or worst-leaf penalty).
+      --   2. Whether it's recursive (rec ctors need size-dependent weighting to control
+      --      termination probability).
+      --   3. The current size parameter and the base/rec constructor counts.
+      -- The active weight function (e.g. defaultCtorWeight, scoreAwareCtorWeight) maps
+      -- these inputs to a Nat weight used by the backtracking combinator at runtime.
+      -- Users can define and register custom weight functions in their own files — see
+      -- README.md and the docstring on `CtorWeightFn` in Scoring.lean.
+      let weightEntry ← Scoring.getActiveWeightFn
+      let weightFnIdent := mkIdent weightEntry.leanName
+      let modifierEntry ← Scoring.getActiveWeightModifier
+      let modifierIdent : Option Ident := modifierEntry.map (fun e => mkIdent e.leanName)
+      let outputIndicesLit := Lean.quote outputIdxs.toList
+      let deriveSortLit ← match deriveSort with
+        | .Generator => `(Schedules.DeriveSort.Generator)
+        | .Enumerator => `(Schedules.DeriveSort.Enumerator)
+        | .Checker => `(Schedules.DeriveSort.Checker)
+        | .Theorem => `(Schedules.DeriveSort.Theorem)
+
+      -- Pre-count base vs recursive constructors for the weight function
+      let mut numBaseCtors := 0
+      let mut numRecCtors := 0
+      for ctorName in inductiveVal.ctors do
+        if ← isConstructorRecursive inductiveName ctorName then
+          numRecCtors := numRecCtors + 1
+        else
+          numBaseCtors := numBaseCtors + 1
+      let numBaseLit := Syntax.mkNumLit (toString numBaseCtors)
+      let numRecLit := Syntax.mkNumLit (toString numRecCtors)
+
       let mut requiredInstances := #[]
       for ctorName in inductiveVal.ctors do
         let resultOption ← (UnifyM.runInMetaM
@@ -806,38 +1008,41 @@ def deriveConstrainedProducer
         match resultOption with
         | some result =>
           let schedule := result.schedule
-          -- Obtain a sub-producer for this constructor, along with an array of all typeclass instances that need to be defined beforehand.
-          -- (Under the hood, we compile the schedule to an `MExp`, then compile the `MExp` to a Lean term containing the code for the sub-producer.
-          -- This is all done in a state monad: when we detect that a new instance is required, we append it to an array of `TSyntax term`s
-          -- (where each term represents a typeclass instance)
           let (subProducer, instances) ← StateT.run (s := #[]) (do
-            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) outputType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName)
+            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) outputType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName) (targetInductive := inductiveName)
             MExp.mexpToTSyntax mexp deriveSort)
 
           requiredInstances := requiredInstances ++ instances
 
-          -- Determine whether the constructor is recursive
-          -- (i.e. if the constructor has a hypothesis that refers to the inductive relation we are targeting)
           let isRecursive ← isConstructorRecursive inductiveName ctorName
+          let ctorNameLit := Lean.quote ctorName
+          -- Number of size-consuming (recursive / same-inductive) calls in this schedule.
+          let numRecCallsLit := Syntax.mkNumLit (toString (Schedules.countSizeConsumingCalls inductiveName schedule.1))
 
           if isRecursive then
-            -- Following the QuickChick convention,
-            -- recursive sub-generators have a weight of `.succ size'`
-            -- and sub-enumerators don't have any weight associated with them
             let subProducerTerm ←
               match producerSort with
-              | .Generator => `( ($(mkIdent ``Nat.succ) $freshSize', $subProducer) )
+              | .Generator =>
+                let args : Array (TSyntax `term) :=
+                  #[ctorNameLit, outputIndicesLit, deriveSortLit, (← `(0)), (← `(true)), freshSize',
+                     numBaseLit, numRecLit, numRecCallsLit]
+                let finalWeight ← foldedWeight weightFnIdent modifierIdent args freshSizePrimeName
+                weightedBranch finalWeight subProducer
               | .Enumerator => pure subProducer
-            recursiveProducers := recursiveProducers.push subProducerTerm
+            recursiveProducers := recursiveProducers.push (← guardIf deriveSort schedule.1 subProducerTerm)
+            if let some t ← truncationBranch deriveSort schedule.1 outputType freshFuelPrimeName inductiveName then
+              truncationProducers := truncationProducers.push t
           else
-            -- Following the QuickChick convention,
-            -- non-recursive sub-generators have a weight of 1
-            -- (sub-enumerators don't have any weight associated with them)
             let subGeneratorTerm ←
               match producerSort with
-              | .Generator => `( (1, $subProducer) )
+              | .Generator =>
+                let args : Array (TSyntax `term) :=
+                  #[ctorNameLit, outputIndicesLit, deriveSortLit, (← `(0)), (← `(false)), (← `(0)),
+                     numBaseLit, numRecLit, numRecCallsLit]
+                let finalWeight ← foldedWeight weightFnIdent modifierIdent args freshSizePrimeName
+                weightedBranch finalWeight subProducer
               | .Enumerator => pure subProducer
-            nonRecursiveProducers := nonRecursiveProducers.push subGeneratorTerm
+            nonRecursiveProducers := nonRecursiveProducers.push (← guardIf deriveSort schedule.1 subGeneratorTerm)
 
         | none => throwError m!"Unable to derive producer schedule for constructor {ctorName}"
 
@@ -852,8 +1057,8 @@ def deriveConstrainedProducer
 
       -- Collect all the base / inductive producers into two Lean list terms
       -- Base producers are invoked when `size = 0`, inductive producers are invoked when `size > 0`
-      let baseProducers ← `([$nonRecursiveProducers,*])
-      let inductiveProducers ← `([$nonRecursiveProducers,*, $recursiveProducers,*])
+      let baseProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ truncationProducers)
+      let inductiveProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ recursiveProducers)
 
       return (baseProducers, inductiveProducers, freshenedOutputNames, Lean.mkIdent <$> freshUnknowns, localCtx))
 
@@ -862,11 +1067,332 @@ def deriveConstrainedProducer
     constrainingInductive inductiveLevels freshArgIdents freshenedOutputNames.toList
     outputTypes.toList producerSort localCtx
 
+/-- Compile a schedule to a weighted sub-producer term. Handles the common pattern of:
+    schedule → MExp → TSyntax, then wrapping with the weight function for the backtracking
+    combinator. Returns the compiled term and whether it should go in the recursive bucket. -/
+private def compileWeightedProducer
+    (schedule : List ScheduleStep × ScheduleSort)
+    (outputType : Expr) (deriveSort : DeriveSort)
+    (fuelPrimeName sizePrimeName targetInductive : Name)
+    (weightFnIdent : Ident) (modifierIdent : Option Ident)
+    (ctorName : Name) (outputIndices : List Nat)
+    (badness : Float) (isRecursive : Bool)
+    (freshSize' numBaseLit numRecLit : TSyntax `term) : TermElabM (TSyntax `term) := do
+  let (subProducer, _) ← StateT.run (s := #[]) (do
+    let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) outputType
+      (fuelPrimeName := fuelPrimeName) (sizePrimeName := sizePrimeName) (targetInductive := targetInductive)
+    MExp.mexpToTSyntax mexp deriveSort)
+  -- Bake badness as a per-mille `Nat` literal (host-side conversion) so the emitted
+  -- weight application reduces in the kernel; see `Scoring.scaleBadness`.
+  let badnessLit := Syntax.mkNumLit (toString (Scoring.scaleBadness badness))
+  let ctorNameLit := Lean.quote ctorName
+  let outputIndicesLit := Lean.quote outputIndices
+  -- Number of size-consuming (recursive / same-inductive) calls in this schedule.
+  let numRecCallsLit := Syntax.mkNumLit (toString (Schedules.countSizeConsumingCalls targetInductive schedule.1))
+  let deriveSortLit ← match deriveSort with
+    | .Generator => `(Schedules.DeriveSort.Generator)
+    | .Enumerator => `(Schedules.DeriveSort.Enumerator)
+    | .Checker => `(Schedules.DeriveSort.Checker)
+    | .Theorem => `(Schedules.DeriveSort.Theorem)
+  match deriveSort with
+  | .Generator =>
+    let (isRecLit, sizeArg) ←
+      if isRecursive then pure ((← `(true)), freshSize') else pure ((← `(false)), (← `(0)))
+    let args : Array (TSyntax `term) :=
+      #[ctorNameLit, outputIndicesLit, deriveSortLit, badnessLit, isRecLit, sizeArg,
+         numBaseLit, numRecLit, numRecCallsLit]
+    let finalWeight ← foldedWeight weightFnIdent modifierIdent args sizePrimeName
+    weightedBranch finalWeight subProducer
+  | .Enumerator => pure subProducer
+  | .Checker | .Theorem => `(fun (_ : Unit) => $subProducer)
+
+/-- Walk a ConstructorExpr tree and collect which type params it references. -/
+def extractTypeParamRefs (typeParams : Std.HashSet Name) : ConstructorExpr → Std.HashSet Name
+  | .Unknown n => if typeParams.contains n then Std.HashSet.ofList [n] else {}
+  | .Ctor _ args | .TyCtor _ args | .FuncApp _ args =>
+    args.foldl (fun acc a => acc.union (extractTypeParamRefs typeParams a)) {}
+  | .Lit _ | .CSort _ | .Hole => {}
+
+/-- Synthesize `[tcName type]` for a compound type and extract what constraints the
+    instance requires on Sort-typed params. Used for external deps (already in env). -/
+private partial def synthExternalConstraints (indName : Name) (args : List ConstructorExpr)
+    (typeParamNames : Array Name) (tcName : Name)
+    (outputVarNames : List Name := []) : TermElabM (Array Name) := do
+  let depIndInfo ← try getConstInfoInduct indName
+    catch _ =>
+      if typeParamNames.contains indName then
+        match tcName with
+        | ``Plausible.Arbitrary => return #[``Plausible.Arbitrary]
+        | ``Enum => return #[``Enum]
+        | _ => return #[]
+      return #[]
+  let depArgTypes ← getComponentsOfArrowType depIndInfo.type
+  let depArgTypes := depArgTypes.pop
+  let mut touches := false
+  for i in [:args.length] do
+    match args[i]! with
+    | .Unknown varName =>
+      if typeParamNames.contains varName then
+        if let some argTy := depArgTypes[i]? then
+          if argTy.isSort then touches := true
+    | _ => pure ()
+  if !touches then return #[]
+  Meta.withNewMCtxDepth do
+    let indLevels ← depIndInfo.levelParams.mapM (fun _ => do
+      let lv ← Meta.mkFreshLevelMVar; pure (.succ lv))
+    let numArgs := depArgTypes.size
+    let outputIndices := computeOutputIndices args outputVarNames
+    let rec buildSynth (idx : Nat) (t : Expr) (fvars : Array Expr) (instIdx : Nat)
+        : TermElabM (Array Name) :=
+      if idx >= numArgs then do
+        let body := mkAppN (.const indName indLevels) fvars
+        let instTy ←
+          if tcName == ``DecOpt then
+            mkAppM tcName #[body]
+          else if tcName == ``Plausible.Arbitrary || tcName == ``Enum then
+            -- For base-type generation: just synthesize the class on the full applied type
+            mkAppM tcName #[body]
+          else
+            -- ArbitrarySizedSuchThat / EnumSizedSuchThat: need predicate form
+            let outputFVars := outputIndices.filterMap (fun i => fvars[i]?)
+            if outputFVars.isEmpty then mkAppM tcName #[body]
+            else
+              let outputTypes ← outputFVars.mapM (fun e => inferType e)
+              let outType ← tupleOfListM (throwError "empty")
+                (fun t' rest => do
+                  let u ← Meta.mkFreshLevelMVar
+                  let v ← Meta.mkFreshLevelMVar
+                  pure (Lean.mkApp2 (Lean.mkConst ``Prod [u, v]) t' rest)) outputTypes
+              withLocalDecl `x .default outType fun xFvar => do
+                let mut projections : Array Expr := #[]
+                let mut currentExpr := xFvar
+                for i in [:outputFVars.length] do
+                  if outputFVars.length == 1 then projections := projections.push currentExpr
+                  else if i < outputFVars.length - 1 then
+                    projections := projections.push (.proj ``Prod 0 currentExpr)
+                    currentExpr := .proj ``Prod 1 currentExpr
+                  else projections := projections.push currentExpr
+                let mut finalArgs : Array Expr := #[]
+                let mut oi := 0
+                for i in [:numArgs] do
+                  if i ∈ outputIndices then
+                    finalArgs := finalArgs.push projections[oi]!
+                    oi := oi + 1
+                  else
+                    finalArgs := finalArgs.push fvars[i]!
+                let predBody := mkAppN (.const indName indLevels) finalArgs
+                let pred ← mkLambdaFVars #[xFvar] predBody
+                mkAppM tcName #[outType, pred]
+        match ← Meta.synthInstance? instTy with
+        | some inst =>
+          -- Get the actual constant name of the instance to inspect its global type
+          let instConst := inst.getAppFn
+          let mut cs : Array Name := #[]
+          if let some constName := instConst.constName? then
+            if let some cinfo := (← getEnv).find? constName then
+              let mut ty := cinfo.type
+              while ty.isForall do
+                if ty.bindingInfo! == .instImplicit then
+                  let domain := ty.bindingDomain!
+                  if let some cn := domain.getAppFn.constName? then
+                    if !cs.contains cn then
+                      cs := cs.push cn
+                ty := ty.bindingBody!
+          let mut ty := instTy
+          while ty.isForall do
+            if ty.bindingInfo! == .instImplicit then
+              let domain := ty.bindingDomain!
+              if let some cn := domain.getAppFn.constName? then
+                if !cs.contains cn then
+                  cs := cs.push cn
+            ty := ty.bindingBody!
+          return cs
+        | none =>
+          return #[]
+      else do
+        let argTy := (← inferType t).bindingDomain!
+        let name := Name.mkSimple s!"arg_{idx}"
+        let bi := if argTy.isSort then BinderInfo.implicit else .default
+        withLocalDecl name bi argTy fun fv => do
+          if argTy.isSort then
+            let enumTy ← mkAppM ``Enum #[fv]
+            let arbTy ← mkAppM ``Plausible.Arbitrary #[fv]
+            let decEqTy ← mkAppM ``DecidableEq #[fv]
+            withLocalDecl (Name.mkSimple s!"inst_enum_{instIdx}") .instImplicit enumTy fun _ =>
+            withLocalDecl (Name.mkSimple s!"inst_arb_{instIdx}") .instImplicit arbTy fun _ =>
+            withLocalDecl (Name.mkSimple s!"inst_deceq_{instIdx}") .instImplicit decEqTy fun _ =>
+              buildSynth (idx + 1) (.app t fv) (fvars.push fv) (instIdx + 1)
+          else
+            buildSynth (idx + 1) (.app t fv) (fvars.push fv) instIdx
+    try buildSynth 0 (.const indName indLevels) #[] 0
+    catch _ => pure #[]
+
+/-- Compute constraints for a single spec given a map of already-computed dep constraints.
+    `depConstraintMap` contains constraints for internal deps (specs in the same derive_mutual).
+    For external deps (not in the map), uses synthesis to discover constraints.
+
+    `siblingConstraints` is used for mutual-block fixed-point: the current iteration's
+    constraints for sibling specs in the same SCC. Pass `none` for non-mutual specs. -/
+def computeSpecConstraints (indSched : InductiveSchedule)
+    (typeParamNames : Array Name) (ownDeriveSort : DeriveSort)
+    (depConstraintMap : Std.HashMap SpecKey (Array Name))
+    (siblingConstraints : Option (Std.HashMap SpecKey (Array Name)) := none)
+    : TermElabM (Array Name) := do
+  if typeParamNames.isEmpty then return #[]
+  let typeParamSet := Std.HashSet.ofArray typeParamNames
+  let mut constraints : Std.HashSet Name := {}
+  let allScheds := indSched.baseSchedules ++ indSched.recSchedules
+  let allSteps := allScheds.flatMap (fun (_, (steps, _)) => steps)
+  for step in allSteps do
+    match step with
+    | .Unconstrained _ (.NonRec (indName, args)) ps =>
+      -- Under Basalt this becomes an instance *binder* on the emitted declaration, whose body calls
+      -- `Basalt.ArbitraryFueled.arbitraryFueled` on the parameter, so the binder is that class. A
+      -- `Plausible.Arbitrary` binder would leave the call unsatisfiable, and the error would name the
+      -- body's class, reading as a missing user instance rather than a wrong binder.
+      let emitBasalt := Lean.Option.get (← getOptions) specimen.emitBasalt
+      let tcName := match ps with
+        | .Generator =>
+          if emitBasalt then Name.mkStr2 "Basalt" "ArbitraryFueled" else ``Plausible.Arbitrary
+        | .Enumerator => ``Enum
+      -- Check if any type param is referenced (directly or nested)
+      let refs := args.foldl (fun acc a => acc.union (extractTypeParamRefs typeParamSet a)) ({} : Std.HashSet Name)
+      if indName == tcName then
+        pure ()  -- shouldn't happen, but guard
+      else if typeParamNames.contains indName then
+        -- Bare type param: add own-sort class directly
+        constraints := constraints.insert tcName
+      else if !refs.isEmpty then
+        -- Compound type containing type params: synthesis to discover requirements
+        let found ← synthExternalConstraints indName args typeParamNames tcName
+        for c in found do constraints := constraints.insert c
+    | .Unconstrained _ (.Rec ..) _ => pure ()
+    | .Unconstrained _ (.MutRec sibName _) _ =>
+      if let some sibs := siblingConstraints then
+        let sibKey : SpecKey := { inductiveName := sibName, outputIndices := [], deriveSort := ownDeriveSort }
+        if let some sibCs := sibs[sibKey]? then
+          for c in sibCs do constraints := constraints.insert c
+    | .Check (.NonRec (indName, args)) _ =>
+      let refs := args.foldl (fun acc a => acc.union (extractTypeParamRefs typeParamSet a)) ({} : Std.HashSet Name)
+      if !refs.isEmpty then
+        -- Eq/Ne checks require DecidableEq on the type param
+        if indName == ``Eq || indName == ``Ne then
+          constraints := constraints.insert ``DecidableEq
+        else
+          -- Look up dep constraints from our map first (internal dep)
+          let depKey : SpecKey := { inductiveName := indName, outputIndices := [], deriveSort := .Checker }
+          match depConstraintMap[depKey]? with
+          | some depCs => for c in depCs do constraints := constraints.insert c
+          | none =>
+            -- Check sibling constraints (mutual block)
+            let fromSibling := siblingConstraints.bind (·[depKey]?)
+            match fromSibling with
+            | some depCs => for c in depCs do constraints := constraints.insert c
+            | none =>
+              -- External dep: use synthesis
+              let found ← synthExternalConstraints indName args typeParamNames ``DecOpt
+              if found.isEmpty then
+                -- Synthesis failed; fall back to checker defaults
+                constraints := constraints.insert ``Enum |>.insert ``DecidableEq
+              else
+                for c in found do constraints := constraints.insert c
+    | .Check (.Rec ..) _ => pure ()
+    | .Check (.MutRec sibName _) _ =>
+      if let some sibs := siblingConstraints then
+        let sibKey : SpecKey := { inductiveName := sibName, outputIndices := [], deriveSort := .Checker }
+        if let some sibCs := sibs[sibKey]? then
+          for c in sibCs do constraints := constraints.insert c
+    | .SuchThat _ (.NonRec (indName, args)) ps =>
+      let refs := args.foldl (fun acc a => acc.union (extractTypeParamRefs typeParamSet a)) ({} : Std.HashSet Name)
+      if !refs.isEmpty then
+        let ds := match ps with | .Generator => DeriveSort.Generator | .Enumerator => .Enumerator
+        let outputIndices := computeOutputIndices args
+          ((match step with | .SuchThat vs _ _ => vs.map Prod.fst | _ => []))
+        let depKey : SpecKey := { inductiveName := indName, outputIndices := outputIndices, deriveSort := ds }
+        match depConstraintMap[depKey]? with
+        | some depCs => for c in depCs do constraints := constraints.insert c
+        | none =>
+          let fromSibling := siblingConstraints.bind (·[depKey]?)
+          match fromSibling with
+          | some depCs => for c in depCs do constraints := constraints.insert c
+          | none =>
+            let tcName := match ps with
+              | .Generator => ``ArbitrarySizedSuchThat
+              | .Enumerator => ``EnumSizedSuchThat
+            let outNames := match step with | .SuchThat vs _ _ => vs.map Prod.fst | _ => []
+            let found ← synthExternalConstraints indName args typeParamNames tcName outNames
+            for c in found do constraints := constraints.insert c
+    | .SuchThat _ (.Rec ..) _ => pure ()
+    | .SuchThat _ (.MutRec sibName _) _ =>
+      if let some sibs := siblingConstraints then
+        let sibKey : SpecKey := { inductiveName := sibName, outputIndices := [], deriveSort := ownDeriveSort }
+        if let some sibCs := sibs[sibKey]? then
+          for c in sibCs do constraints := constraints.insert c
+    | _ => pure ()
+  return constraints.toArray
+
+/-- Bottom-up constraint propagation across all specs in a derive_mutual call.
+    Components are in topological order (leaves first), so when we process a spec,
+    all its non-mutual deps already have their constraints computed.
+    For mutual blocks, uses fixed-point iteration until stable. -/
+def propagateConstraints (components : List (List SpecKey))
+    (memo : Std.HashMap SpecKey MemoEntry) : TermElabM (Std.HashMap SpecKey (Array Name)) := do
+  let mut result : Std.HashMap SpecKey (Array Name) := {}
+  for comp in components do
+    if comp.length == 1 then
+      -- Single-spec component: compute directly using already-computed dep constraints
+      let key := comp.head!
+      match memo[key]? with
+      | some (.done indSched) =>
+        if indSched.alreadyExists then
+          result := result.insert key #[]
+        else
+          let indInfo ← getConstInfoInduct key.inductiveName
+          let argTypes ← getComponentsOfArrowType indInfo.type
+          let argTypes := argTypes.pop
+          let argNames := indSched.argNames
+          let typeParamNames := (List.range argTypes.size).filterMap fun i =>
+            if let some ty := argTypes[i]? then
+              if ty.isSort then argNames[i]? else none
+            else none
+          let cs ← computeSpecConstraints indSched typeParamNames.toArray key.deriveSort result
+          result := result.insert key cs
+      | _ => result := result.insert key #[]
+    else
+      -- Mutual block: fixed-point iteration
+      let mut sibMap : Std.HashMap SpecKey (Array Name) := {}
+      for key in comp do sibMap := sibMap.insert key #[]
+      let mut changed := true
+      while changed do
+        changed := false
+        for key in comp do
+          match memo[key]? with
+          | some (.done indSched) =>
+            if indSched.alreadyExists then continue
+            let indInfo ← getConstInfoInduct key.inductiveName
+            let argTypes ← getComponentsOfArrowType indInfo.type
+            let argTypes := argTypes.pop
+            let argNames := indSched.argNames
+            let typeParamNames := (List.range argTypes.size).filterMap fun i =>
+              if let some ty := argTypes[i]? then
+                if ty.isSort then argNames[i]? else none
+              else none
+            let cs ← computeSpecConstraints indSched typeParamNames.toArray key.deriveSort result (some sibMap)
+            if cs != (sibMap[key]?.getD #[]) then
+              changed := true
+              sibMap := sibMap.insert key cs
+          | _ => pure ()
+      -- Copy converged sibling constraints into result
+      for (key, cs) in sibMap.toList do
+        result := result.insert key cs
+  return result
+
 /-- Compiles an InductiveSchedule from the memo into (def, instance) commands.
     Uses the pre-derived schedules directly (no re-derivation).
     `siblings` is the list of specs in the same mutual block (for rewriting to Source.MutRec). -/
 def compileInductiveSchedule (indSched : InductiveSchedule)
     (globalName : Name) (siblings : List (Name × List Nat × Name × DeriveSort))
+    (requiredConstraints : Option (Array Name) := none)
     : TermElabM (TSyntax `command × TSyntax `command) := do
   let key := indSched.key
   let indInfo ← getConstInfoInduct key.inductiveName
@@ -901,6 +1427,7 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
     let freshSizePrimeName := `size'
     let mut nonRecursiveProducers : Array (TSyntax `term) := #[]
     let mut recursiveProducers : Array (TSyntax `term) := #[]
+    let mut truncationProducers : Array (TSyntax `term) := #[]
     let freshSize' := Lean.mkIdent freshSizePrimeName
     -- Helper: rewrite Source.Rec to use globalName + rewrite sibling calls
     let rewriteSchedule := fun (steps : List ScheduleStep) =>
@@ -912,56 +1439,70 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
         | .SuchThat vs (.Rec _ args) ps => .SuchThat vs (.Rec globalName args) ps
         | .Check (.Rec _ args) pol => .Check (.Rec globalName args) pol
         | other => other
-    for (_, schedule) in indSched.baseSchedules do
+    -- Constructors with expensive schedules (many checks, low density) should be
+    -- attempted less often at runtime to avoid wasted backtracking. We use the
+    -- per-constructor score from schedule search to bias the backtracking combinator's
+    -- weights accordingly. Base constructors with mutual calls are treated as recursive
+    -- because they still consume fuel.
+    let weightEntry ← Scoring.getActiveWeightFn
+    let weightFnIdent := mkIdent weightEntry.leanName
+    let modifierEntry ← Scoring.getActiveWeightModifier
+    let modifierIdent : Option Ident := modifierEntry.map (fun e => mkIdent e.leanName)
+    let bundle ← Scoring.getActiveScorerBundle
+    let lookupCtorBadness (ctorName : Name) : Float :=
+      match indSched.ctorStats.find? (fun (n, _, _, _) => n == ctorName) with
+      | some (_, _, _, s) => bundle.scoreBadness s
+      | none => 0.0
+    let numBaseMutual := indSched.baseSchedules.filter (fun (_, (steps, _)) =>
+      scheduleUsesMutualCall (rewriteSchedule steps))
+    let numBase := indSched.baseSchedules.length - numBaseMutual.length
+    let numRec := indSched.recSchedules.length + numBaseMutual.length
+    let numBaseLit := Syntax.mkNumLit (toString numBase)
+    let numRecLit := Syntax.mkNumLit (toString numRec)
+    for (ctorName, schedule) in indSched.baseSchedules do
       let (steps, sort) := schedule
       let rewrittenSteps := rewriteSchedule steps
-      let rewrittenSchedule := (rewrittenSteps, sort)
-      let (subProducer, _) ← StateT.run (s := #[]) (do
-        let mexp ← MExp.scheduleToMExp rewrittenSchedule (.MId `size) (.MId `initSize) outputType
-          (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName)
-        MExp.mexpToTSyntax mexp key.deriveSort)
-      if scheduleUsesMutualCall rewrittenSteps then
-        let term ← match key.deriveSort with
-          | .Generator => `( ($(Lean.mkIdent ``Nat.succ) $freshSize', $subProducer) )
-          | .Enumerator => pure subProducer
-          | .Checker | .Theorem => `(fun (_ : Unit) => $subProducer)
+      let isRec := scheduleUsesMutualCall rewrittenSteps
+      let term ← compileWeightedProducer (rewrittenSteps, sort) outputType key.deriveSort
+        freshFuelPrimeName freshSizePrimeName key.inductiveName
+        weightFnIdent modifierIdent ctorName key.outputIndices (lookupCtorBadness ctorName) isRec freshSize' numBaseLit numRecLit
+      let term ← guardIf key.deriveSort rewrittenSteps term
+      if isRec then
         recursiveProducers := recursiveProducers.push term
-      else
-        let term ← match key.deriveSort with
-          | .Generator => `( (1, $subProducer) )
-          | .Enumerator => pure subProducer
-          | .Checker | .Theorem => `(fun (_ : Unit) => $subProducer)
-        nonRecursiveProducers := nonRecursiveProducers.push term
-    for (_, schedule) in indSched.recSchedules do
+        if let some t ← truncationBranch key.deriveSort rewrittenSteps outputType freshFuelPrimeName
+            key.inductiveName then
+          truncationProducers := truncationProducers.push t
+      else nonRecursiveProducers := nonRecursiveProducers.push term
+    for (ctorName, schedule) in indSched.recSchedules do
       let (steps, sort) := schedule
-      let rewrittenSchedule := (rewriteSchedule steps, sort)
-      let (subProducer, _) ← StateT.run (s := #[]) (do
-        let mexp ← MExp.scheduleToMExp rewrittenSchedule (.MId `size) (.MId `initSize) outputType
-          (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName)
-        MExp.mexpToTSyntax mexp key.deriveSort)
-      let term ← match key.deriveSort with
-        | .Generator => `( ($(Lean.mkIdent ``Nat.succ) $freshSize', $subProducer) )
-        | .Enumerator => pure subProducer
-        | .Checker | .Theorem => `(fun (_ : Unit) => $subProducer)
-      recursiveProducers := recursiveProducers.push term
+      let term ← compileWeightedProducer (rewriteSchedule steps, sort) outputType key.deriveSort
+        freshFuelPrimeName freshSizePrimeName key.inductiveName
+        weightFnIdent modifierIdent ctorName key.outputIndices (lookupCtorBadness ctorName) true freshSize' numBaseLit numRecLit
+      recursiveProducers := recursiveProducers.push (← guardIf key.deriveSort (rewriteSchedule steps) term)
+      if let some t ← truncationBranch key.deriveSort (rewriteSchedule steps) outputType freshFuelPrimeName
+          key.inductiveName then
+        truncationProducers := truncationProducers.push t
     -- For checkers/enumerators with recursive constructors, add a failsafe to the base case:
     -- if no base constructor matches, return "unknown" (error) rather than "false",
     -- since a recursive constructor might succeed at a larger size.
+    -- Uses `outOfFuelError` (not `genericFailure`) so that `isInconclusiveError`
+    -- recognizes it as inconclusive; otherwise the failsafe reads as a definitive
+    -- "false" and the checker reports false negatives from partial enumeration.
     let baseProducersWithFailsafe ← do
       if !recursiveProducers.isEmpty then
         match key.deriveSort with
         | .Checker | .Theorem =>
-          let failsafe ← `((fun (_ : Unit) => $failFn $genericFailure))
+          let failsafe ← `((fun (_ : Unit) => $failFn $(mkIdent ``Gen.outOfFuelError)))
           pure (nonRecursiveProducers.push failsafe)
         | .Enumerator =>
-          let failsafe ← `($failFn $genericFailure)
+          let failsafe ← `($failFn $(mkIdent ``Gen.outOfFuelError))
           pure (nonRecursiveProducers.push failsafe)
-        | .Generator => pure nonRecursiveProducers
+        | .Generator => pure (nonRecursiveProducers ++ truncationProducers)
       else
         pure nonRecursiveProducers
-    let baseProducers ← `([$baseProducersWithFailsafe,*])
+    let baseProducers ← producerListTerm key.deriveSort baseProducersWithFailsafe
     let allProducers := nonRecursiveProducers ++ recursiveProducers
-    let inductiveProducers ← `([$allProducers,*])
+    let inductiveProducers ← producerListTerm key.deriveSort allProducers
     let argNames := (List.range allFVars.size).map (fun i => indSched.argNames.getD i (Name.mkSimple s!"arg_{i}"))
     let freshArgIdents : TSyntaxArray `term := argNames.toArray.map (fun n => Lean.mkIdent n)
     let freshenedOutputNames := outputIndicesNonSort.filterMap (fun i => argNames[i]?)
@@ -971,67 +1512,39 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
     let mut paramInfo : Array (Name × Expr × TSyntax `term) := #[]
     for i in [:liveTypes.size] do
       paramInfo := paramInfo.push (argNames.getD i `x, liveTypes[i]!, liveTypesSyntax[i]!)
-    mkConstrainedProducerMutualPieces baseProducers inductiveProducers
+    mkConstrainedProducerMutualPieces
+      baseProducers inductiveProducers
       key.inductiveName indLevels freshArgIdents freshenedOutputNames
-      outputTypes producerSort (← getLCtx) globalName key.deriveSort paramInfo
+      outputTypes producerSort (← getLCtx) globalName key.deriveSort (some paramInfo) requiredConstraints
 
-/-- Recursively derives the best schedule for a SpecKey, populating the memo with
-    all transitive dependencies. Returns the score for this spec.
+/-- Whether Lean can already synthesise the producer/checker instance for `key`, so the pipeline can
+    skip deriving it.
 
-    Follows QuickChick's `inductive_best_valid_schedule` pattern:
-    1. Check memo (return cached if found, or optimistic score if inProgress/cycle)
-    2. Check if instance already exists (return totalScore)
-    3. Insert inProgress placeholder
-    4. Derive schedules for each constructor
-    5. Collect NonRec deps from chosen schedules → recursively derive
-    6. Store result in memo -/
-partial def deriveBestInductiveSchedule (key : SpecKey)
-    (memo : IO.Ref (Std.HashMap SpecKey MemoEntry))
-    (scheduleRewriter : List ScheduleStep → List ScheduleStep := id) : TermElabM Score := do
-  -- 1. Check memo
-  let current ← memo.get
-  match current[key]? with
-  -- Both cases return `default` which is the empty/zero-cost score.
-  -- In-progress (mutual/recursive) and failed (must be user-provided) deps
-  -- have unknown quality, so we assign a neutral score rather than penalizing.
-  | some .inProgress => return default
-  | some (.done indSched) => return indSched.score
-  | some (.failed _) => return default
-  | none => pure ()
+    Extracted from `deriveBestInductiveSchedule`, which is its original and still its main caller, so
+    that the *interpreter* can ask the same question. `InterpEnv` registers leaves by hand
+    (`withArbitrary`, `addChecker`, `addProducer`), and nothing checked those against what the compiled
+    environment can actually synthesise. The two drifted, in both directions, with consequences that took
+    a long time to read back to their cause:
 
-  -- 2. Non-inductive heads (e.g. LE.le, Not) — try to find an existing instance
-  unless (← isInductive key.inductiveName) do
-    -- For non-inductives, check if a Decidable instance exists (gives DecOpt via [Decidable P] : DecOpt P)
-    let hasInstance ← try
-      Meta.withNewMCtxDepth do
-        -- Build a proposition with metavar args and check Decidable
-        let info ← getConstInfo key.inductiveName
-        let mut t := .const key.inductiveName (info.levelParams.map fun _ => .zero)
-        let arity := (← getComponentsOfArrowType info.type).size - 1
-        for _ in List.range arity do
-          let argTy := (← inferType t).bindingDomain!
-          let mv ← Meta.mkFreshExprMVar (some argTy)
-          t := .app t mv
-        let result ← Meta.synthInstance? (← mkAppM ``Decidable #[t])
-        pure result.isSome
-    catch _ => pure false
-    if hasInstance then
-      let trivialSched : InductiveSchedule := { key, argNames := [], recFnName := `_, baseSchedules := [], recSchedules := [], score := default, alreadyExists := true }
-      memo.modify (·.insert key (.done trivialSched))
-      let bundle ← Scoring.getActiveScorerBundle
-      return bundle.emptyScore
-    else
-      memo.modify (·.insert key (.failed s!"{key.inductiveName} is not inductive and has no Decidable instance"))
-      let bundle ← Scoring.getActiveScorerBundle
-      return bundle.penaltyScore
+  * `cedarLeaves` had no `ValidDatetime`/`ValidDuration` producer while `TypeOfLean.lean` has had
+    hand-written `ArbitrarySizedSuchThat` instances for both all along — so datetime and duration
+    expressions were unreachable in the interpreter only, silently biasing every Cedar measurement
+    against four extension-function families.
+  * `BSTInterpTest`'s `leaves` registers a checker for `Between`, which has no `DecOpt Between`
+    counterpart. The interpreter therefore satisfies `Between[1,2]` from a leaf and brings up **3**
+    modes; the compiled path must build `Between` from its definition, brings up **12**, and fails three
+    `LE.le` modes with "not inductive and has no Decidable instance". The failure then surfaced far
+    downstream as `failed to synthesize ArbitrarySizedSuchThat Nat (fun m => a_3 ≤ m)`, which names
+    neither `Between` nor the leaf that caused it.
 
-  -- Check if instance already exists — skip derivation if so
+    So: one predicate, asked by both sides. -/
+def instanceExistsFor (key : SpecKey) : TermElabM Bool := do
   let indInfo ← getConstInfoInduct key.inductiveName
   let indTypeComponents ← getComponentsOfArrowType indInfo.type
   let argTypes := indTypeComponents.pop
   let nonSortOutputIndices := key.outputIndices.filter (fun i =>
     match argTypes[i]? with | some ty => !ty.isSort | none => true)
-  let instanceExists ← Meta.withNewMCtxDepth do
+  Meta.withNewMCtxDepth do
     try
       if nonSortOutputIndices.isEmpty && key.outputIndices.length > 0 then pure true
       else if key.deriveSort == .Checker then
@@ -1122,6 +1635,64 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
                 buildAndCheck (idx + 1) (.app t fv) (fvars.push fv) instIdx
         buildAndCheck 0 (.const key.inductiveName indLevelsForCheck) #[] 0
     catch _ => pure false
+
+/-- Recursively derives the best schedule for a SpecKey, populating the memo with
+    all transitive dependencies. Returns the score for this spec.
+
+    Follows QuickChick's `inductive_best_valid_schedule` pattern:
+    1. Check memo (return cached if found, or optimistic score if inProgress/cycle)
+    2. Check if instance already exists (return totalScore)
+    3. Insert inProgress placeholder
+    4. Derive schedules for each constructor
+    5. Collect NonRec deps from chosen schedules → recursively derive
+    6. Store result in memo -/
+partial def deriveBestInductiveSchedule (key : SpecKey)
+    (memo : IO.Ref (Std.HashMap SpecKey MemoEntry))
+    (scheduleRewriter : List ScheduleStep → List ScheduleStep := id) : TermElabM Score := do
+  -- 1. Check memo
+  let current ← memo.get
+  match current[key]? with
+  -- Both cases return `default` which is the empty/zero-cost score.
+  -- In-progress (mutual/recursive) and failed (must be user-provided) deps
+  -- have unknown quality, so we assign a neutral score rather than penalizing.
+  | some .inProgress => return default
+  | some (.done indSched) => return indSched.score
+  | some (.failed _) => return default
+  | none => pure ()
+
+  -- 2. Non-inductive heads (e.g. LE.le, Not) — try to find an existing instance
+  unless (← isInductive key.inductiveName) do
+    -- For non-inductives, check if a Decidable instance exists (gives DecOpt via [Decidable P] : DecOpt P)
+    let hasInstance ← try
+      Meta.withNewMCtxDepth do
+        -- Build a proposition with metavar args and check Decidable
+        let info ← getConstInfo key.inductiveName
+        let mut t := .const key.inductiveName (info.levelParams.map fun _ => .zero)
+        let arity := (← getComponentsOfArrowType info.type).size - 1
+        for _ in List.range arity do
+          let argTy := (← inferType t).bindingDomain!
+          let mv ← Meta.mkFreshExprMVar (some argTy)
+          t := .app t mv
+        let result ← Meta.synthInstance? (← mkAppM ``Decidable #[t])
+        pure result.isSome
+    catch _ => pure false
+    if hasInstance then
+      let trivialSched : InductiveSchedule := { key, argNames := [], recFnName := `_, baseSchedules := [], recSchedules := [], score := default, alreadyExists := true }
+      memo.modify (·.insert key (.done trivialSched))
+      let bundle ← Scoring.getActiveScorerBundle
+      return bundle.emptyScore
+    else
+      memo.modify (·.insert key (.failed s!"{key.inductiveName} is not inductive and has no Decidable instance"))
+      let bundle ← Scoring.getActiveScorerBundle
+      return bundle.penaltyScore
+
+  -- Check if instance already exists — skip derivation if so
+  let indInfo ← getConstInfoInduct key.inductiveName
+  let indTypeComponents ← getComponentsOfArrowType indInfo.type
+  let argTypes := indTypeComponents.pop
+  let _ := argTypes
+  let _ := indInfo
+  let instanceExists ← instanceExistsFor key
   if instanceExists then
     let trivialSched : InductiveSchedule := { key, argNames := [], recFnName := `_, baseSchedules := [], recSchedules := [], score := default, alreadyExists := true }
     memo.modify (·.insert key (.done trivialSched))
@@ -1194,8 +1765,13 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
               rec_ := rec_ ++ [(ctorName, schedule)]
             else
               base := base ++ [(ctorName, schedule)]
-          | none => pure ()
-        catch _ => pure ()
+          | none =>
+            trace[specimen.droppedCtors] m!"dropped {ctorName} from {key.inductiveName}\
+              {key.outputIndices} as {repr key.deriveSort}: no schedule found"
+        catch e =>
+          -- Still dropped, as before; see `specimen.droppedCtors` for why this at least says so.
+          trace[specimen.droppedCtors] m!"dropped {ctorName} from {key.inductiveName}\
+            {key.outputIndices} as {repr key.deriveSort}: {e.toMessageData}"
       return (base, rec_, deps, freshUnknowns.toList, freshRecFnName, ctorStats)
 
     let (base, rec_, deps, fNames, (rFnName, ctorStats)) := results
@@ -1344,11 +1920,32 @@ def deriveConstrainedProducerParts
           (freshenedOutputNames[i]!, outputTypes[i]!, outputIdxs[i]!))
       let mut nonRecursiveProducers := #[]
       let mut recursiveProducers := #[]
+      let mut truncationProducers := #[]
       let freshFuelPrimeName := localCtx.getUnusedName `fuel'
       let freshSizePrimeName := localCtx.getUnusedName `size'
       let freshSize' := mkIdent freshSizePrimeName
       let freshRecFnName := recFnNameOverride.getD (localCtx.getUnusedName (match deriveSort with
         | .Generator => `aux_arb | .Enumerator => `aux_enum | _ => `aux_dec))
+      -- Resolve the active weight function and optional modifier for constructor frequency
+      let weightEntry ← Scoring.getActiveWeightFn
+      let weightFnIdent := mkIdent weightEntry.leanName
+      let modifierEntry ← Scoring.getActiveWeightModifier
+      let modifierIdent : Option Ident := modifierEntry.map (fun e => mkIdent e.leanName)
+      let outputIndicesLit := Lean.quote outputIdxs.toList
+      let deriveSortLit ← match deriveSort with
+        | .Generator => `(Schedules.DeriveSort.Generator)
+        | .Enumerator => `(Schedules.DeriveSort.Enumerator)
+        | .Checker => `(Schedules.DeriveSort.Checker)
+        | .Theorem => `(Schedules.DeriveSort.Theorem)
+      -- Pre-count base vs recursive constructors for the weight function
+      let mut numBaseCtors := 0
+      let mut numRecCtors := 0
+      for ctorName in inductiveVal.ctors do
+        let isRec ← (isConstructorRecursive inductiveName ctorName)
+        if isRec then numRecCtors := numRecCtors + 1
+        else numBaseCtors := numBaseCtors + 1
+      let numBaseLit := Syntax.mkNumLit (toString numBaseCtors)
+      let numRecLit := Syntax.mkNumLit (toString numRecCtors)
       -- For each constructor: derive a schedule, compile to syntax
       for ctorName in inductiveVal.ctors do
         let resultOption ← (UnifyM.runInMetaM
@@ -1361,29 +1958,47 @@ def deriveConstrainedProducerParts
           let rewrittenSteps := scheduleRewriter scheduleSteps
           let schedule := (rewrittenSteps, scheduleSort)
           let (subProducer, requiredInsts) ← StateT.run (s := #[]) (do
-            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) _outputType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName)
+            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) _outputType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName) (targetInductive := inductiveName)
             MExp.mexpToTSyntax mexp deriveSort)
           if !requiredInsts.isEmpty then
             let outputIdxsStr := outputNamesTypesIndices.map (fun (n, _, i) => s!"{n}@{i}")
             trace[plausible.deriving.arbitrary] m!"[{repr deriveSort}] {inductiveName} (outputs: {outputIdxsStr}) constructor {ctorName} requires: {requiredInsts}"
           let isRecursive ← (isConstructorRecursive inductiveName ctorName) <||> pure (scheduleUsesMutualCall rewrittenSteps)
+          let ctorNameLit := Lean.quote ctorName
+          -- Number of size-consuming calls, counted on the *rewritten* steps as `compileWeightedProducer`
+          -- does: the mutual rewrite is what turns sibling calls into the recursive calls being counted.
+          let numRecCallsLit :=
+            Syntax.mkNumLit (toString (Schedules.countSizeConsumingCalls inductiveName rewrittenSteps))
           if isRecursive then
             let subProducerTerm ← match producerSort with
-              | .Generator => `( ($(mkIdent ``Nat.succ) $freshSize', $subProducer) )
+              | .Generator =>
+                let args : Array (TSyntax `term) :=
+                  #[ctorNameLit, outputIndicesLit, deriveSortLit, (← `(0)), (← `(true)), freshSize',
+                     numBaseLit, numRecLit, numRecCallsLit]
+                let finalWeight ← foldedWeight weightFnIdent modifierIdent args freshSizePrimeName
+                weightedBranch finalWeight subProducer
               | .Enumerator => pure subProducer
-            recursiveProducers := recursiveProducers.push subProducerTerm
+            recursiveProducers := recursiveProducers.push (← guardIf deriveSort rewrittenSteps subProducerTerm)
+            if let some t ← truncationBranch deriveSort rewrittenSteps _outputType freshFuelPrimeName
+                inductiveName then
+              truncationProducers := truncationProducers.push t
           else
             let subGeneratorTerm ← match producerSort with
-              | .Generator => `( (1, $subProducer) )
+              | .Generator =>
+                let args : Array (TSyntax `term) :=
+                  #[ctorNameLit, outputIndicesLit, deriveSortLit, (← `(0)), (← `(false)), (← `(0)),
+                     numBaseLit, numRecLit, numRecCallsLit]
+                let finalWeight ← foldedWeight weightFnIdent modifierIdent args freshSizePrimeName
+                weightedBranch finalWeight subProducer
               | .Enumerator => pure subProducer
-            nonRecursiveProducers := nonRecursiveProducers.push subGeneratorTerm
+            nonRecursiveProducers := nonRecursiveProducers.push (← guardIf deriveSort rewrittenSteps subGeneratorTerm)
         | none => throwError m!"Unable to derive producer schedule for constructor {ctorName}"
       if nonRecursiveProducers.isEmpty && recursiveProducers.isEmpty then
         throwError "Cannot derive constrained producer for '{inductiveName}': no constructor schedules were generated"
       if nonRecursiveProducers.isEmpty then
         throwError "Cannot derive constrained producer for '{inductiveName}': all constructors are recursive (no finite base case)"
-      let baseProducers ← `([$nonRecursiveProducers,*])
-      let inductiveProducers ← `([$nonRecursiveProducers,*, $recursiveProducers,*])
+      let baseProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ truncationProducers)
+      let inductiveProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ recursiveProducers)
       return (baseProducers, inductiveProducers, freshenedOutputNames, Lean.mkIdent <$> freshUnknowns, localCtx))
   return (baseProducers, inductiveProducers, freshenedOutputNames, freshArgIdents, outputTypes, localCtx, inductiveName, inductiveLevels, producerSort)
 
@@ -1464,9 +2079,11 @@ def elabDeriveGenerator : CommandElab := fun stx => do
     let genFormat ← liftCoreM (PrettyPrinter.ppCommand typeClassInstance)
 
     -- Display the code for the derived generator to the user
-    -- & prompt the user to accept it in the VS Code side panel
-    liftTermElabM $ Tactic.TryThis.addSuggestion stx
-      (Format.pretty genFormat) (header := "Try this generator: ")
+    -- & prompt the user to accept it in the VS Code side panel.
+    -- Suppressed under `set_option specimen.silent true`.
+    unless (← inSilentMode) do
+      liftTermElabM $ Tactic.TryThis.addSuggestion stx
+        (Format.pretty genFormat) (header := "Try this generator: ")
 
     elabCommand typeClassInstance
 
@@ -1484,8 +2101,9 @@ def elabDeriveGeneratorMulti : CommandElab := fun stx => do
     withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
       let typeClassInstance ← liftTermElabM <| deriveArbitrarySuchThatInstance descr
       let genFormat ← liftCoreM (PrettyPrinter.ppCommand typeClassInstance)
-      liftTermElabM $ Tactic.TryThis.addSuggestion stx
-        (Format.pretty genFormat) (header := "Try this generator: ")
+      unless (← inSilentMode) do
+        liftTermElabM $ Tactic.TryThis.addSuggestion stx
+          (Format.pretty genFormat) (header := "Try this generator: ")
       elabCommand typeClassInstance
   | _ => throwUnsupportedSyntax
 
@@ -1505,9 +2123,11 @@ def elabDeriveScheduledEnumerator : CommandElab := fun stx => do
     let genFormat ← liftCoreM (PrettyPrinter.ppCommand typeClassInstance)
 
     -- Display the code for the derived enumerator to the user
-    -- & prompt the user to accept it in the VS Code side panel
-    liftTermElabM $ Tactic.TryThis.addSuggestion stx
-      (Format.pretty genFormat) (header := "Try this enumerator: ")
+    -- & prompt the user to accept it in the VS Code side panel.
+    -- Suppressed under `set_option specimen.silent true`.
+    unless (← inSilentMode) do
+      liftTermElabM $ Tactic.TryThis.addSuggestion stx
+        (Format.pretty genFormat) (header := "Try this enumerator: ")
 
     elabCommand typeClassInstance
 
@@ -1536,7 +2156,7 @@ a term describing the constraint. Entries in the same SCC are compiled into a sh
     Later entries can use instances derived by earlier ones.
     Each entry can optionally be prefixed with a sort keyword (default: generator). -/
 syntax mutualEntry := ("generator" <|> "enumerator" <|> "checker")? term
-syntax (name := mutual_deriver) "derive_mutual" mutualEntry,+ : command
+syntax (name := mutual_deriver) Term.attrKind "derive_mutual" mutualEntry,+ : command
 
 /-- Derives a constrained producer instance directly from a ScheduleDep,
     without going through syntax parsing. Returns the instance command. -/
@@ -1583,12 +2203,148 @@ def deriveFromScheduleDep (dep : ScheduleDep) (scheduleRewriter : List ScheduleS
       dep.inductiveName indLevels freshArgIdents freshenedOutputNames.toList
       outTypes.toList producerSort localCtx
 
+/-- Rewrites a generated `instance` command to use `scoped instance` or `local instance`
+    by patching the `attrKind` node in the syntax tree (declaration → instance → attrKind). -/
+def setInstanceVisibility (cmd : TSyntax `command) (kind : AttributeKind) : TSyntax `command :=
+  if kind == .global then cmd
+  else
+    let raw := cmd.raw
+    let instNode := raw[1]
+    let attrKindNode := instNode[0]
+    let newOptChild := match kind with
+      | .global => mkNullNode
+      | .scoped => mkNullNode #[mkNode ``Lean.Parser.Term.scoped #[mkAtom "scoped"]]
+      | .local => mkNullNode #[mkNode ``Lean.Parser.Term.local #[mkAtom "local"]]
+    let newAttrKind := attrKindNode.setArg 0 newOptChild
+    let newInstNode := instNode.setArg 0 newAttrKind
+    ⟨raw.setArg 1 newInstNode⟩
+
+/-- Deterministic, user-writable name for one derived spec's worker definition, carrying the module and
+    the ambient namespace it is declared in.
+
+    Determined by the spec alone, so the name is stable across edits to the file and can be written out:
+    a *proof* about a derived generator needs to name its subject.
+
+    Carrying the declaration site is not cosmetic. The same spec is derived in more than one place:
+    Cedar's worker for one spec sits at `_root_` in one module and under `Variant.TypeOfCheck` in
+    another, and with one name for both a module that declares one and `open`s the other reads an
+    unqualified reference as `Ambiguous term`. A name per declaration site resolves to the local copy.
+
+    Uniqueness within a namespace: injective in exactly the data that determines the emitted *instance*,
+    so two specs whose worker names collide are two specs that would emit the same instance anyway. -/
+def specimenWorkerName (indName : Name) (outIdxs : List Nat) (ds : DeriveSort)
+    (currNs : Name) (mod : Name) : Name :=
+  let sort := match ds with
+    | .Generator => "gen"
+    | .Enumerator => "enum"
+    | .Checker => "check"
+    | .Theorem => "thm"
+  let idxs := if outIdxs.isEmpty then "" else "_" ++ String.intercalate "_" (outIdxs.map toString)
+  -- The declaration site is mangled into the *simple* name rather than used as a namespace prefix, and
+  -- no `_root_` escaping is involved. A prefix cannot separate the copies: at the root the "qualified"
+  -- name *is* the bare name, and `_root_` cannot be built into a `Name` (it is a syntactic escape, not a
+  -- name component, so it survives in one position and not the other, giving
+  -- `Unknown identifier _root_.Ns.foo`). Mangling makes the simple name itself unique per declaring
+  -- namespace, so an unqualified reference resolves to the local copy and an imported copy simply has a
+  -- different name.
+  -- The tag carries BOTH the module and the ambient namespace. Module, because two *modules* routinely
+  -- derive the same mode at the root (`TacticTest` and `DeriveSTLCGenerator` both derive `lookup`), and a
+  -- module-independent name makes importing both fail with `environment already contains
+  -- 'specimen_gen_lookup_1._sunfold'`. Namespace, because one module can derive the same mode in two
+  -- namespaces (`WeightPrecomputeTest` does exactly that, in `Baseline` and `Precomputed`).
+  let tag := (mod ++ currNs).toString.replace "." "_"
+  Name.mkSimple s!"specimen_{sort}_{indName.toString.replace "." "_"}{idxs}__{tag}"
+
+/-- Compile each SCC component's specs into `(def, instance)` command pairs.
+
+    Builds one consistent name mapping per component (`compMeta`) and reuses it as the
+    sibling list for every spec in that component — so cross-mode calls (e.g. the two
+    modes of `typing` that call each other) resolve to the correct sibling. Returns the
+    per-component compiled commands together with pretty-printed code for display.
+
+    Shared by `derive_mutual` and the `specimen`/`specimen_test` tactic so both emit
+    mutually-recursive components identically.
+    Compile SCC components to `def`/`instance` syntax.
+    `buildCodeMap` controls whether the generated commands are ALSO pretty-printed to
+    strings (`compiledCodeMap`) — that map is only consumed by the rich HTML widget's
+    "generated code" dropdowns, so we skip the (expensive) `ppCommand` calls when the
+    widget is off. When `specimen.reportPhaseTimers` is set, logs a codegen-vs-pp
+    time split so the two halves of the `codegen+pp` phase can be sized independently. -/
+def compileSpecComponents (components : List (List SpecKey))
+    (finalMemo : Std.HashMap SpecKey MemoEntry)
+    (constraintMap : Std.HashMap SpecKey (Array Name) := {})
+    (buildCodeMap : Bool := true)
+    : CommandElabM (Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command))
+                    × Std.HashMap SpecKey (String × String)) := do
+  let reportTimers := Lean.Option.get (← getOptions) specimen.reportPhaseTimers
+  let mut codegenNs : Nat := 0
+  let mut ppNs : Nat := 0
+  let mut compiledComponents : Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command)) := #[]
+  let mut compiledCodeMap : Std.HashMap SpecKey (String × String) := {}
+  for comp in components do
+    -- Build the (key → globalName) mapping ONCE per component, then reuse it as the
+    -- sibling list for every spec, so all specs agree on each other's names.
+    let mut compMeta : Array (SpecKey × Name) := #[]
+    for key in comp do
+      let globalName := specimenWorkerName key.inductiveName key.outputIndices key.deriveSort
+        (← getCurrNamespace) (← getMainModule)
+      compMeta := compMeta.push (key, globalName)
+    let compSiblings : List (Name × List Nat × Name × DeriveSort) :=
+      compMeta.toList.map (fun (k, gn) => (k.inductiveName, k.outputIndices, gn, k.deriveSort))
+    let mut defCmds : Array (TSyntax `command) := #[]
+    let mut instCmds : Array (TSyntax `command) := #[]
+    for (key, globalName) in compMeta do
+      match finalMemo[key]? with
+      | some (.done indSched) =>
+        if indSched.alreadyExists then continue
+        try
+          let specConstraints := constraintMap[key]?
+          let tGen0 ← IO.monoNanosNow
+          let (defCmd, instCmd) ← liftTermElabM <|
+            compileInductiveSchedule indSched globalName compSiblings specConstraints
+          codegenNs := codegenNs + ((← IO.monoNanosNow) - tGen0)
+          defCmds := defCmds.push defCmd
+          instCmds := instCmds.push instCmd
+          -- Pretty-print to strings only for the rich widget's code dropdowns.
+          if buildCodeMap then
+            let tPp0 ← IO.monoNanosNow
+            let defStr ← liftTermElabM <| try
+              let fmt ← Lean.PrettyPrinter.ppCommand defCmd
+              pure fmt.pretty
+            catch _ => pure "(failed to pretty-print def)"
+            let instStr ← liftTermElabM <| try
+              let fmt ← Lean.PrettyPrinter.ppCommand instCmd
+              pure fmt.pretty
+            catch _ => pure "(failed to pretty-print instance)"
+            ppNs := ppNs + ((← IO.monoNanosNow) - tPp0)
+            compiledCodeMap := compiledCodeMap.insert key (defStr, instStr)
+        catch e =>
+          logWarning m!"Failed to compile {key.inductiveName}{key.outputIndices}{repr key.deriveSort}: {e.toMessageData}"
+      | _ => logWarning m!"No schedule found for {key.inductiveName}{key.outputIndices}"
+    compiledComponents := compiledComponents.push (compMeta, defCmds, instCmds)
+  if reportTimers then
+    logInfo m!"⏱ codegen+pp split (ms): codegen {codegenNs / 1000000}, pp {ppNs / 1000000}{if buildCodeMap then "" else " (pp skipped: richOutput off)"}"
+  return (compiledComponents, compiledCodeMap)
+
+/-- Emit compiled SCC components: each multi-def component as a single `mutual … end`
+    block, single defs directly, followed by their instances at the given visibility. -/
+def emitSpecComponents
+    (compiledComponents : Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command)))
+    (attrKind : AttributeKind) : CommandElabM Unit := do
+  for (_compMeta, defCmds, instCmds) in compiledComponents do
+    if defCmds.isEmpty then continue
+    if defCmds.size > 1 then
+      elabCommand (← `(command| mutual $defCmds* end))
+    else
+      elabCommand defCmds[0]!
+    for instCmd in instCmds do
+      elabCommand (setInstanceVisibility instCmd attrKind)
+
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do
-  match stx with
-  | `(derive_mutual $entries,*) => do
-    withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
-      let specEntries := entries.getElems
+  let attrKind ← liftMacroM (Lean.Elab.toAttributeKind stx[0])
+  let specEntries := stx[2].getSepArgs
+  withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
 
       -- Step 1: Parse all specs to get (inductiveName, outputIdxs, deriveSort) and assign global def names
       let mut specMeta : Array (Name × List Nat × Name × DeriveSort) := #[]
@@ -1596,13 +2352,13 @@ def elabDeriveMutual : CommandElab := fun stx => do
         let entry := specEntries[i]!
         -- Parse the optional sort keyword from the mutualEntry syntax
         let (deriveSort, termStx) : DeriveSort × (TSyntax `term) := Id.run do
-          let children := entry.raw.getArgs
+          let children : Array Syntax := entry.getArgs
           -- mutualEntry = ("generator" | "enumerator" | "checker")? term
           -- If keyword present: children[0] is the keyword, children[1] is the term
           -- If no keyword: children[0] is empty, children[1] is the term (or just the term)
           if children.size >= 2 then
-            let kw := children[0]!
-            let tm := children[1]!
+            let kw : Syntax := children[0]!
+            let tm : Syntax := children[1]!
             if kw.isOfKind `null && kw.getArgs.isEmpty then
               (.Generator, ⟨tm⟩)
             else
@@ -1611,7 +2367,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
                 else .Generator
               (sort, ⟨tm⟩)
           else
-            (.Generator, ⟨entry.raw⟩)
+            (.Generator, ⟨entry⟩)
         let (indName, outIdxs) ← liftTermElabM do
           let e ← elabTerm termStx .none
           lambdaTelescope e fun _args body => do
@@ -1625,8 +2381,8 @@ def elabDeriveMutual : CommandElab := fun stx => do
                   if indArgs[j]!.isFVar && outputFVars.contains indArgs[j]!.fvarId! then
                     idxs := idxs.push j
                 return (indName, idxs.toList)
-        let uid ← liftTermElabM (Lean.Core.mkFreshUserName `specimen_mutual)
-        let globalName := Name.mkSimple s!"{uid}_{indName.toString.replace "." "_"}_{i}"
+        let globalName := specimenWorkerName indName outIdxs deriveSort
+          (← getCurrNamespace) (← getMainModule)
         specMeta := specMeta.push (indName, outIdxs, globalName, deriveSort)
 
       -- Auto-derive: recursively discover and derive all transitive dependencies
@@ -1634,10 +2390,12 @@ def elabDeriveMutual : CommandElab := fun stx => do
       let autoDerive := Lean.Option.get (← getOptions) specimen.autoDeriveDeps
       if autoDerive then
         let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
+        let tStart ← IO.monoMsNow
         -- Recursively derive schedules for all user specs (populates memo with all deps)
         for (indName, outIdxs, _, ds) in specMeta do
           let key : SpecKey := { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds }
           let _ ← liftTermElabM <| deriveBestInductiveSchedule key memo
+        let tSearch ← IO.monoMsNow
         -- DFS from roots to find actually-used deps
         let finalMemo ← memo.get
         let mut usedKeys : Std.HashSet SpecKey := {}
@@ -1649,12 +2407,13 @@ def elabDeriveMutual : CommandElab := fun stx => do
           let inBlock := specMeta.any fun (sIndName, sOutIdxs, _, sDs) =>
             sIndName == key.inductiveName && sOutIdxs == key.outputIndices && sDs == key.deriveSort
           if !inBlock then
-            let uid ← liftTermElabM (Lean.Core.mkFreshUserName `specimen_mutual)
-            let globalName := Name.mkSimple s!"{uid}_{key.inductiveName.toString.replace "." "_"}_auto"
+            let globalName := specimenWorkerName key.inductiveName key.outputIndices key.deriveSort
+              (← getCurrNamespace) (← getMainModule)
             specMeta := specMeta.push (key.inductiveName, key.outputIndices, globalName, key.deriveSort)
         -- Use SCC-based compilation from memo
         -- Step 3: SCC decomposition and compilation
         let components := computeSpecSCC usedKeys.toList finalMemo
+        let tSCC ← IO.monoMsNow
         -- Print dependency graph + emission order as rich HTML
         let getNumArgs (k : SpecKey) : CommandElabM Nat := liftTermElabM do
           try pure ((← getComponentsOfArrowType (← getConstInfoInduct k.inductiveName).type).size - 1)
@@ -1666,12 +2425,170 @@ def elabDeriveMutual : CommandElab := fun stx => do
             let allScheds := indSched.baseSchedules ++ indSched.recSchedules
             let deps := allScheds.flatMap (fun (_, (steps, _)) => collectNonRecDeps steps)
             let relDeps := deps.filter (fun d => d.kind == .relation || d.kind == .checker)
-            let depKeys := relDeps.map (fun d => SpecKey.mk d.inductiveName d.outputIndices d.deriveSort)
+            let depKeys := relDeps.map (fun d => SpecKey.mk d.inductiveName d.outputIndices d.deriveSort [])
               |>.filter (usedKeys.contains ·) |>.eraseDups
             totalEdges := totalEdges + depKeys.length
           | _ => pure ()
-        -- Build HTML output using ProofWidgets (controlled by specimen.richOutput)
+        -- Propagate constraints and compile all specs (before HTML so generated code can be shown)
+        let constraintMap ← liftTermElabM <| propagateConstraints components finalMemo
+        -- Compute type param indices per spec and detect instance-param constraints (for display)
+        let mut typeParamIdxMap : Std.HashMap SpecKey (Array Nat) := {}
+        let mut displayConstraintMap := constraintMap
+        for (key, _) in constraintMap.toList do
+          let (idxs, extraCs) ← liftTermElabM do
+            try
+              let indInfo ← getConstInfoInduct key.inductiveName
+              let argTypes ← getComponentsOfArrowType indInfo.type
+              let argTypes := argTypes.pop
+              let mut sortIdxs : Array Nat := #[]
+              let mut instConstraints : Array Name := #[]
+              for i in [:argTypes.size] do
+                let ty := argTypes[i]!
+                if ty.isSort then
+                  sortIdxs := sortIdxs.push i
+                else
+                  -- Check if this param's type is a typeclass applied to a type param
+                  let fn := ty.getAppFn
+                  if fn.isConst then
+                    if let some tcName := fn.constName? then
+                      if (← Meta.isClass? ty).isSome then
+                        if !instConstraints.contains tcName then
+                          instConstraints := instConstraints.push tcName
+              pure (sortIdxs, instConstraints)
+            catch _ => pure (#[], #[])
+          typeParamIdxMap := typeParamIdxMap.insert key idxs
+          if !extraCs.isEmpty then
+            let existing := displayConstraintMap[key]?.getD #[]
+            let merged := existing ++ extraCs.filter (!existing.contains ·)
+            displayConstraintMap := displayConstraintMap.insert key merged
+        -- Warn about required constraints that Specimen cannot provide
+        let providedConstraints : Std.HashSet Name := Std.HashSet.ofList
+          [``Plausible.Arbitrary, ``Enum, ``DecidableEq]
+        for (key, cs) in constraintMap.toList do
+          if cs.isEmpty then continue
+          let numArgs ← liftTermElabM do
+            try pure ((← getComponentsOfArrowType (← getConstInfoInduct key.inductiveName).type).size - 1)
+            catch _ => pure key.outputIndices.length
+          let missing := cs.filter (fun c => !providedConstraints.contains c)
+          if !missing.isEmpty then
+            let missingStrs : Array String := missing.map Name.getString!
+            let providedStrs : Array String := cs.filter providedConstraints.contains |>.map Name.getString!
+            logWarning m!"derive_mutual: {key.prettyPrint numArgs} requires [{String.intercalate ", " (cs.map Name.getString!).toList}] but Specimen can only provide [{String.intercalate ", " providedStrs.toList}]. Missing: [{String.intercalate ", " missingStrs.toList}]"
+        -- Check for missing concrete instances (e.g. Enum Nat, DecOpt (Foo 1 2))
+        for key in usedKeys.toList do
+          match finalMemo[key]? with
+          | some (.done indSched) =>
+            if indSched.alreadyExists then continue
+            let allScheds := indSched.baseSchedules ++ indSched.recSchedules
+            let allSteps := allScheds.flatMap (fun (_, (steps, _)) => steps)
+            let indArgNames := indSched.argNames
+            let tpArgNames : Std.HashSet Name := Std.HashSet.ofArray (typeParamIdxMap[key]?.getD #[] |>.filterMap fun i =>
+              indArgNames[i]?)
+            for step in allSteps do
+              match step with
+              | .Unconstrained _ (.NonRec (indName, args)) ps =>
+                -- Skip if involves type params or is being derived in this call
+                let hasTP := args.any fun a => match a with
+                  | .Unknown n => tpArgNames.contains n
+                  | _ => false
+                let isInternal := usedKeys.toList.any (·.inductiveName == indName)
+                if !hasTP && !isInternal then
+                  let tcName := match ps with
+                    | .Generator => ``Plausible.Arbitrary
+                    | .Enumerator => ``Enum
+                  let instExists ← liftTermElabM <| Meta.withNewMCtxDepth do
+                    try
+                      let depInfo ← getConstInfoInduct indName
+                      let indLevels ← depInfo.levelParams.mapM (fun _ => do
+                        let lv ← Meta.mkFreshLevelMVar; pure (.succ lv))
+                      let depArgTypes ← getComponentsOfArrowType depInfo.type
+                      let depArgTypes := depArgTypes.pop
+                      let mut ty := Lean.mkConst indName indLevels
+                      for _ in [:depArgTypes.size] do
+                        let argTy := (← inferType ty).bindingDomain!
+                        let mvar ← Meta.mkFreshExprMVar argTy
+                        ty := .app ty mvar
+                      let instTy ← mkAppM tcName #[ty]
+                      return (← Meta.synthInstance? instTy).isSome
+                    catch _ => pure true
+                  if !instExists then
+                    let numArgs ← liftTermElabM do
+                      try pure ((← getComponentsOfArrowType (← getConstInfoInduct key.inductiveName).type).size - 1)
+                      catch _ => pure key.outputIndices.length
+                    let argsStr := String.intercalate " " (args.map ppConstructorExpr)
+                    let typeStr := if args.isEmpty then s!"{indName}" else s!"{indName} {argsStr}"
+                    logWarning m!"derive_mutual: {key.prettyPrint numArgs} needs [{tcName.getString!} ({typeStr})] but no such instance exists"
+              | .Check (.NonRec (indName, args)) _ =>
+                let hasTP := args.any fun a => match a with
+                  | .Unknown n => tpArgNames.contains n
+                  | _ => false
+                let isInternal := usedKeys.toList.any (·.inductiveName == indName)
+                if !hasTP && !isInternal then
+                  -- Check if DecOpt instance exists for this concrete relation
+                  let instExists ← liftTermElabM <| Meta.withNewMCtxDepth do
+                    try
+                      let depInfo ← getConstInfoInduct indName
+                      let indLevels ← depInfo.levelParams.mapM (fun _ => do
+                        let lv ← Meta.mkFreshLevelMVar; pure (.succ lv))
+                      let numArgs := (← getComponentsOfArrowType depInfo.type).size - 1
+                      let mut ty := Lean.mkConst indName indLevels
+                      for _ in [:numArgs] do
+                        let argTy := (← inferType ty).bindingDomain!
+                        let mvar ← Meta.mkFreshExprMVar argTy
+                        ty := .app ty mvar
+                      let instTy ← mkAppM ``DecOpt #[ty]
+                      return (← Meta.synthInstance? instTy).isSome
+                    catch _ => pure true
+                  if !instExists then
+                    let numArgs ← liftTermElabM do
+                      try pure ((← getComponentsOfArrowType (← getConstInfoInduct key.inductiveName).type).size - 1)
+                      catch _ => pure key.outputIndices.length
+                    let argsStr := String.intercalate " " (args.map ppConstructorExpr)
+                    let typeStr := if args.isEmpty then s!"{indName}" else s!"{indName} {argsStr}"
+                    logWarning m!"derive_mutual: {key.prettyPrint numArgs} needs [DecOpt ({typeStr})] but no such instance exists"
+              | .SuchThat _ (.NonRec (indName, args)) ps =>
+                let hasTP := args.any fun a => match a with
+                  | .Unknown n => tpArgNames.contains n
+                  | _ => false
+                let isInternal := usedKeys.toList.any (·.inductiveName == indName)
+                if !hasTP && !isInternal then
+                  let tcName := match ps with
+                    | .Generator => ``ArbitrarySizedSuchThat
+                    | .Enumerator => ``EnumSizedSuchThat
+                  let instExists ← liftTermElabM <| Meta.withNewMCtxDepth do
+                    try
+                      let depInfo ← getConstInfoInduct indName
+                      let indLevels ← depInfo.levelParams.mapM (fun _ => do
+                        let lv ← Meta.mkFreshLevelMVar; pure (.succ lv))
+                      let numArgs := (← getComponentsOfArrowType depInfo.type).size - 1
+                      let mut ty := Lean.mkConst indName indLevels
+                      for _ in [:numArgs] do
+                        let argTy := (← inferType ty).bindingDomain!
+                        let mvar ← Meta.mkFreshExprMVar argTy
+                        ty := .app ty mvar
+                      -- Try synthesizing as a simple application (for concrete types)
+                      let instTy ← mkAppM tcName #[ty, ← Meta.mkFreshExprMVar none]
+                      return (← Meta.synthInstance? instTy).isSome
+                    catch _ => pure true
+                  if !instExists then
+                    let sortStr := match ps with | .Generator => "ArbitrarySizedSuchThat" | .Enumerator => "EnumSizedSuchThat"
+                    let numArgs ← liftTermElabM do
+                      try pure ((← getComponentsOfArrowType (← getConstInfoInduct key.inductiveName).type).size - 1)
+                      catch _ => pure key.outputIndices.length
+                    let argsStr := String.intercalate " " (args.map ppConstructorExpr)
+                    let typeStr := if args.isEmpty then s!"{indName}" else s!"{indName} {argsStr}"
+                    logWarning m!"derive_mutual: {key.prettyPrint numArgs} needs [{sortStr} ({typeStr})] but no such instance exists"
+              | _ => pure ()
+          | _ => pure ()
+        -- `specimen.silent` suppresses all informational output below.
+        let silent ← inSilentMode
+        let tPreCodegen ← IO.monoMsNow
+        -- The pretty-printed code map is only consumed by the rich widget; skip it otherwise.
         let richOutput := Lean.Option.get (← getOptions) specimen.richOutput
+        let (compiledComponents, compiledCodeMap) ←
+          compileSpecComponents components finalMemo constraintMap (buildCodeMap := richOutput)
+        let tCodegen ← IO.monoMsNow
+        -- Build HTML output using ProofWidgets (controlled by specimen.richOutput)
         let mkSpan (style : Json) (text : String) : Html :=
           .element "span" #[("style", style)] #[.text text]
         let headerStyle := json% {"fontWeight": "bold", "fontSize": "1.2em", "color": "#4fc1ff"}
@@ -1726,13 +2643,13 @@ def elabDeriveMutual : CommandElab := fun stx => do
                   let color := match step with
                     | .Check _ false => "hsl(0, 70%, 60%)"
                     | .Check (.NonRec (name, _)) true =>
-                      let depKey := SpecKey.mk name [] .Checker
+                      let depKey := SpecKey.mk name [] .Checker []
                       match finalMemo[depKey]? with
                       | some (.done depSched) => specColor depSched
                       | _ => "hsl(30, 70%, 60%)"
                     | .Check _ true => "hsl(30, 70%, 60%)"
                     | .Unconstrained _ (.NonRec (name, _)) _ =>
-                      let depKey := SpecKey.mk name [] .Generator
+                      let depKey := SpecKey.mk name [] .Generator []
                       match finalMemo[depKey]? with
                       | some (.done depSched) => specColor depSched
                       | _ => "hsl(60, 70%, 60%)"
@@ -1741,7 +2658,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
                       let outNames := vs.map Prod.fst
                       let outIdxs := computeOutputIndices args outNames
                       let ds := match ps with | .Generator => DeriveSort.Generator | .Enumerator => .Enumerator
-                      let depKey := SpecKey.mk name outIdxs ds
+                      let depKey := SpecKey.mk name outIdxs ds []
                       match finalMemo[depKey]? with
                       | some (.done depSched) => specColor depSched
                       | _ => "hsl(90, 70%, 60%)"
@@ -1776,12 +2693,24 @@ def elabDeriveMutual : CommandElab := fun stx => do
                 let ctorItems := mkCtorItems indSched
                 let specNameStyle := json% {"color": $(specColor indSched), "fontWeight": "bold"}
                 let indScoreStr := bundle.reprScore indSched.score
+                let codeDropdown : Array Html := match compiledCodeMap[k]? with
+                  | some (defStr, instStr) =>
+                    let codeStyle := json% {"whiteSpace": "pre-wrap", "fontFamily": "var(--vscode-editor-font-family, monospace)", "fontSize": "0.85em", "lineHeight": "1.4", "padding": "8px", "background": "#0d1117", "borderRadius": "4px", "border": "1px solid #30363d", "overflow": "auto", "maxHeight": "400px"}
+                    #[Html.element "details" #[] #[
+                      .element "summary" #[("style", json% {"cursor": "pointer", "marginTop": "4px", "marginBottom": "2px"})] #[
+                        mkSpan (json% {"color": "#79c0ff", "fontSize": "0.9em"}) "📝 generated code"
+                      ],
+                      .element "div" #[("style", codeStyle)] #[.text (defStr ++ "\n\n" ++ instStr)]
+                    ]]
+                  | none => #[]
+                let cs := displayConstraintMap[k]?.getD #[]
+                let tpIdxs := typeParamIdxMap[k]?.getD #[]
                 mutualItems := mutualItems.push (Html.element "details" #[] #[
                   .element "summary" #[("style", json% {"cursor": "pointer", "marginBottom": "2px"})] #[
-                    mkSpan specNameStyle (k.prettyPrint numArgs),
+                    mkSpan specNameStyle (k.prettyPrint numArgs cs tpIdxs),
                     mkSpan scoreStyle s!" ({nCtors} ctors{timeStr}) score: {indScoreStr}"
                   ],
-                  .element "div" #[("style", json% {"marginLeft": "12px"})] ctorItems
+                  .element "div" #[("style", json% {"marginLeft": "12px"})] (ctorItems ++ codeDropdown)
                 ])
               | _ => pure ()
             orderItems := orderItems.push (.element "div" #[("style", json% {"marginBottom": "6px", "paddingLeft": "4px", "borderLeft": "3px solid #ce9178"})] (#[
@@ -1805,13 +2734,25 @@ def elabDeriveMutual : CommandElab := fun stx => do
                 let ctorItems := mkCtorItems indSched
                 let specNameStyle := json% {"color": $(specColor indSched), "fontWeight": "bold"}
                 let indScoreStr := bundle.reprScore indSched.score
+                let codeDropdown : Array Html := match compiledCodeMap[k]? with
+                  | some (defStr, instStr) =>
+                    let codeStyle := json% {"whiteSpace": "pre-wrap", "fontFamily": "var(--vscode-editor-font-family, monospace)", "fontSize": "0.85em", "lineHeight": "1.4", "padding": "8px", "background": "#0d1117", "borderRadius": "4px", "border": "1px solid #30363d", "overflow": "auto", "maxHeight": "400px"}
+                    #[Html.element "details" #[] #[
+                      .element "summary" #[("style", json% {"cursor": "pointer", "marginTop": "4px", "marginBottom": "2px"})] #[
+                        mkSpan (json% {"color": "#79c0ff", "fontSize": "0.9em"}) "📝 generated code"
+                      ],
+                      .element "div" #[("style", codeStyle)] #[.text (defStr ++ "\n\n" ++ instStr)]
+                    ]]
+                  | none => #[]
+                let cs := displayConstraintMap[k]?.getD #[]
+                let tpIdxs := typeParamIdxMap[k]?.getD #[]
                 orderItems := orderItems.push (Html.element "details" #[] #[
                   .element "summary" #[("style", json% {"cursor": "pointer", "marginBottom": "2px"})] #[
                     .text "● ",
-                    mkSpan specNameStyle (k.prettyPrint numArgs),
+                    mkSpan specNameStyle (k.prettyPrint numArgs cs tpIdxs),
                     mkSpan scoreStyle s!" ({nCtors} ctors{timeStr}) score: {indScoreStr}"
                   ],
-                  .element "div" #[("style", json% {"marginLeft": "12px"})] ctorItems
+                  .element "div" #[("style", json% {"marginLeft": "12px"})] (ctorItems ++ codeDropdown)
                 ])
             | _ => pure ()
         htmlChildren := htmlChildren.push (Html.element "details" #[("open", json% true)] #[
@@ -1843,7 +2784,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
                 let deps := collectNonRecDeps steps
                 let relDeps := deps.filter (fun d => d.kind == .relation || d.kind == .checker)
                 for d in relDeps do
-                  let dk := SpecKey.mk d.inductiveName d.outputIndices d.deriveSort
+                  let dk := SpecKey.mk d.inductiveName d.outputIndices d.deriveSort []
                   if usedKeys.contains dk then
                     let existing := depCtors.getD dk []
                     if ctorName ∉ existing then
@@ -1956,16 +2897,16 @@ def elabDeriveMutual : CommandElab := fun stx => do
             ],
             .element "div" #[("style", json% {"marginLeft": "8px", "borderLeft": "2px solid #3c3c3c", "paddingLeft": "12px"})] trieItems
           ])
-        -- Emit the full HTML (if richOutput enabled)
-        if richOutput then
+        -- Emit the full HTML widget (at top of infoview)
+        if richOutput && !silent then
           let fullHtml := Html.element "div" #[("style", json% {"fontFamily": "var(--vscode-editor-font-family, monospace)", "fontSize": "13px", "lineHeight": "1.6", "padding": "8px"})] htmlChildren
           let graphMsg ← liftCoreM <| Lean.MessageData.ofHtml fullHtml
             s!"derive_mutual: {usedKeys.size} specs in {components.length} components"
           logInfo graphMsg
-        -- Plain-text output (accessible to LLMs and non-IDE tooling)
+        -- Plain-text fallback output (accessible to LLMs and non-IDE tooling)
         -- Levels: 0=off, 1=names+quality, 2=full schedules for poor-quality, 3=everything
         let textLevel := Lean.Option.get (← getOptions) specimen.textOutput
-        if textLevel > 0 then
+        if textLevel > 0 && !silent then
           let specQuality (indSched : InductiveSchedule) : String :=
             let b := bundle.scoreBadness indSched.score
             if b ≤ 0.2 then "★★★"
@@ -1986,7 +2927,9 @@ def elabDeriveMutual : CommandElab := fun stx => do
                 match finalMemo[k]? with
                 | some (.done indSched) =>
                   let nCtors := indSched.baseSchedules.length + indSched.recSchedules.length
-                  lines := lines.push s!"    {specQuality indSched} {k.prettyPrint numArgs} ({nCtors} ctors) [{bundle.reprScore indSched.score}]"
+                  let cs := displayConstraintMap[k]?.getD #[]
+                  let tpIdxs := typeParamIdxMap[k]?.getD #[]
+                  lines := lines.push s!"    {specQuality indSched} {k.prettyPrint numArgs cs tpIdxs} ({nCtors} ctors) [{bundle.reprScore indSched.score}]"
                   if showSchedules indSched then
                     let allScheds := indSched.baseSchedules ++ indSched.recSchedules
                     for (ctorName, schedule) in allScheds do
@@ -2007,7 +2950,9 @@ def elabDeriveMutual : CommandElab := fun stx => do
                   lines := lines.push s!"  ● {k.prettyPrint numArgs} (pre-existing)"
                 else
                   let nCtors := indSched.baseSchedules.length + indSched.recSchedules.length
-                  lines := lines.push s!"  ● {specQuality indSched} {k.prettyPrint numArgs} ({nCtors} ctors) [{bundle.reprScore indSched.score}]"
+                  let cs := displayConstraintMap[k]?.getD #[]
+                  let tpIdxs := typeParamIdxMap[k]?.getD #[]
+                  lines := lines.push s!"  ● {specQuality indSched} {k.prettyPrint numArgs cs tpIdxs} ({nCtors} ctors) [{bundle.reprScore indSched.score}]"
                   if showSchedules indSched then
                     let allScheds := indSched.baseSchedules ++ indSched.recSchedules
                     for (ctorName, schedule) in allScheds do
@@ -2033,7 +2978,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
                   let deps := collectNonRecDeps steps
                   let relDeps := deps.filter (fun d => d.kind == .relation || d.kind == .checker)
                   for d in relDeps do
-                    let dk := SpecKey.mk d.inductiveName d.outputIndices d.deriveSort
+                    let dk := SpecKey.mk d.inductiveName d.outputIndices d.deriveSort []
                     if usedKeys.contains dk then
                       let existing := depCtors.getD dk []
                       if ctorName ∉ existing then
@@ -2045,54 +2990,54 @@ def elabDeriveMutual : CommandElab := fun stx => do
                     let ctorStrs := ctors.map (fun n => n.getString!)
                     lines := lines.push s!"    requires {dk.prettyPrint dkArgs}  via {String.intercalate ", " ctorStrs}"
               | _ => pure ()
+          if textLevel ≥ 3 then
+            lines := lines.push ""
+            lines := lines.push "── Generated Code ──"
+            for (_, defCmds, instCmds) in compiledComponents do
+              if defCmds.isEmpty then continue
+              let mutualCmd ← if defCmds.size > 1 then
+                `(command| mutual $defCmds* end)
+              else pure defCmds[0]!
+              let mutualStr ← liftTermElabM <| try
+                let fmt ← Lean.PrettyPrinter.ppCommand mutualCmd
+                pure fmt.pretty
+              catch _ => pure "(failed to pretty-print)"
+              lines := lines.push mutualStr
+              for instCmd in instCmds do
+                let instStr ← liftTermElabM <| try
+                  let fmt ← Lean.PrettyPrinter.ppCommand instCmd
+                  pure fmt.pretty
+                catch _ => pure "(failed to pretty-print)"
+                lines := lines.push instStr
+              lines := lines.push ""
           logInfo m!"{String.intercalate "\n" lines.toList}"
-        -- For each component: assign names, compile, emit
-        for comp in components do
-          -- Assign global names for this component
-          let mut compMeta : Array (SpecKey × Name) := #[]
-          for key in comp do
-            let uid ← liftTermElabM (Lean.Core.mkFreshUserName `specimen_mutual)
-            let globalName := Name.mkSimple s!"{uid}_{key.inductiveName.toString.replace "." "_"}"
-            compMeta := compMeta.push (key, globalName)
-          -- Build siblings list for this component (for MutRec rewriting)
-          let compSiblings : List (Name × List Nat × Name × DeriveSort) :=
-            compMeta.toList.map (fun (k, gn) => (k.inductiveName, k.outputIndices, gn, k.deriveSort))
-          -- Compile each spec in the component
-          let mut defCmds : Array (TSyntax `command) := #[]
-          let mut instCmds : Array (TSyntax `command) := #[]
-          for (key, globalName) in compMeta do
-            match finalMemo[key]? with
-            | some (.done indSched) =>
-              if indSched.alreadyExists then continue
-              try
-                let (defCmd, instCmd) ← liftTermElabM <|
-                  compileInductiveSchedule indSched globalName compSiblings
-                defCmds := defCmds.push defCmd
-                instCmds := instCmds.push instCmd
-              catch e =>
-                logWarning m!"Failed to compile {key.inductiveName}{key.outputIndices}{repr key.deriveSort}: {e.toMessageData}"
-            | _ => logWarning m!"No schedule found for {key.inductiveName}{key.outputIndices}"
-          let getNumArgs (k : SpecKey) : CommandElabM Nat := liftTermElabM do
-            try pure ((← getComponentsOfArrowType (← getConstInfoInduct k.inductiveName).type).size - 1)
-            catch _ => pure k.outputIndices.length
-          -- Emit: mutual block for multi-element, standalone for singletons
-          let specDescs ← compMeta.toList.mapM fun (k, _) => do
-            let numArgs ← getNumArgs k
-            let scoreStr := match finalMemo[k]? with
-              | some (.done indSched) =>
-                if indSched.alreadyExists then "(pre-existing)"
-                else s!"({indSched.baseSchedules.length} base, {indSched.recSchedules.length} rec)"
-              | _ => ""
-            pure s!"{k.prettyPrint numArgs} {scoreStr}"
-          if defCmds.size > 1 then
-            logInfo m!"  ◆ mutual ({defCmds.size}):\n    {String.intercalate "\n    " specDescs}"
-            let mutualCmd ← `(command| mutual $defCmds* end)
-            elabCommand mutualCmd
-          else if defCmds.size == 1 then
-            logInfo m!"  ● {specDescs.head!}"
-            elabCommand defCmds[0]!
-          for instCmd in instCmds do
-            elabCommand instCmd
+        -- Plain-text emission summary (when the rich widget is off)
+        let richOutput := Lean.Option.get (← getOptions) specimen.richOutput
+        if !richOutput && !silent then
+          for (compMeta, defCmds, _) in compiledComponents do
+            if defCmds.isEmpty then continue
+            let specDescs ← compMeta.toList.mapM fun (k, _) => do
+              let numArgs ← getNumArgs k
+              let scoreStr := match finalMemo[k]? with
+                | some (.done indSched) =>
+                  if indSched.alreadyExists then "(pre-existing)"
+                  else s!"({indSched.baseSchedules.length} base, {indSched.recSchedules.length} rec)"
+                | _ => ""
+              let cs := displayConstraintMap[k]?.getD #[]
+              let tpIdxs := typeParamIdxMap[k]?.getD #[]
+              pure s!"{k.prettyPrint numArgs cs tpIdxs} {scoreStr}"
+            if defCmds.size > 1 then
+              logInfo m!"  ◆ mutual ({defCmds.size}):
+    {String.intercalate "
+    " specDescs}"
+            else
+              logInfo m!"  ● {specDescs.head!}"
+        -- Emit compiled components (mutual blocks + instances) — shared with the tactic
+        let tWidget ← IO.monoMsNow
+        emitSpecComponents compiledComponents attrKind
+        let tEmit ← IO.monoMsNow
+        if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
+          logInfo m!"⏱ derive_mutual phases (ms): search {tSearch - tStart}, scc {tSCC - tSearch}, constraints+checks {tPreCodegen - tSCC}, codegen+pp {tCodegen - tPreCodegen}, widget+text {tWidget - tCodegen}, emit/elab {tEmit - tWidget}  |  total {tEmit - tStart}"
       else
         -- Fallback: no auto-derive, use old per-entry compilation
         let siblings := specMeta.toList
@@ -2102,8 +3047,8 @@ def elabDeriveMutual : CommandElab := fun stx => do
           let rawEntry := specEntries[i]!
           -- Extract term from mutualEntry syntax (skip optional keyword)
           let termStx : TSyntax `term := Id.run do
-            let children := rawEntry.raw.getArgs
-            if children.size >= 2 then ⟨children[1]!⟩ else ⟨rawEntry.raw⟩
+            let children : Array Syntax := rawEntry.getArgs
+            if children.size >= 2 then ⟨children[1]!⟩ else ⟨rawEntry⟩
           let (_, _, globalName, _) := specMeta[i]!
           let rewriter := fun steps => rewriteMutualCalls steps siblings
           let (defCmd, instCmd) ← liftTermElabM do
@@ -2119,5 +3064,4 @@ def elabDeriveMutual : CommandElab := fun stx => do
         let mutualCmd ← `(command| mutual $defCmds* end)
         elabCommand mutualCmd
         for instCmd in instCmds do
-          elabCommand instCmd
-  | _ => throwUnsupportedSyntax
+          elabCommand (setInstanceVisibility instCmd attrKind)

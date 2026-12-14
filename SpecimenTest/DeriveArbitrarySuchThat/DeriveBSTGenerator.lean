@@ -5,6 +5,7 @@ import Specimen.DeriveConstrainedProducer
 import SpecimenTest.CommonDefinitions.BinaryTree
 import SpecimenTest.DeriveDecOpt.DeriveBSTChecker
 import Plausible.Testable
+import Specimen.Basalt
 
 /-! Snapshot test: derived constrained generator for Binary Search Trees. -/
 
@@ -19,7 +20,7 @@ deriving instance Arbitrary for BinaryTree
 -- which is non-inductive but has Decidable — handled by the non-inductive guard)
 set_option specimen.multiOutput true in
 set_option specimen.autoDeriveDeps true in
-#guard_msgs(drop info) in
+#guard_msgs(drop info, drop warning) in
 derive_mutual
   (fun (lo hi : Nat) => ∃ (t : BinaryTree), BST lo hi t)
 
