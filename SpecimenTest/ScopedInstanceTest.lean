@@ -4,14 +4,13 @@ import Specimen.ArbitrarySizedSuchThat
 import Specimen.DeriveConstrainedProducer
 import SpecimenTest.CommonDefinitions.BinaryTree
 import SpecimenTest.DeriveDecOpt.DeriveBSTChecker
+import Specimen.Basalt
 
 /-! Test: scoped and local instance visibility for `derive_mutual`.
     Demonstrates that the same relation can be derived with different strategies
     in separate namespaces without global conflicts (issue #43). -/
 
 open Plausible
-
-deriving instance Arbitrary for BinaryTree
 
 namespace Strategy.A
 
