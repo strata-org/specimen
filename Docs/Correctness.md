@@ -18,13 +18,20 @@ cached build (`lake exe cache get`; `lake update` runs it) and is loaded only by
 | Enumerator | every enumerated `x` satisfies `R x` | every `x` with `R x` is enumerated at some budget |
 | Generator | every `x` in the support satisfies `R x` | every `x` with `R x` is in the support at some budget |
 
-twice over, at two levels:
+The checker statements are about the worker, its fuel free. The `DecOpt` instance fixes the fuel at
+`specimen.fuel` (10000 by default), so an input that needs more (a sorted list of 10001 elements, say)
+is answered with an error, never with `true`.
 
-1. **Generically**, for any relation reflected as data (`RelSpec`), through a verified interpreter —
-   correctness lives once, inherited by every relation.
-2. **For the emitted code itself**, on concrete relations: the definitions `derive_checker` /
-   `derive_mutual` actually emit, proved either by direct decomposition or by a *bridge* equating the
-   emitted definition with the generic interpreter at a reconstructed step.
+These are proved at two levels:
+
+1. **Generically**, through verified interpreters: a producer as the iteration of a one-level step,
+   proved once for every step that meets the step's laws. (`RelSpec` reflects a relation's rules as
+   data; so far only `Ev`'s adequacy goes through it.)
+2. **For derived code, on concrete relations**: the definitions `derive_checker` / `derive_mutual`
+   emit for `Sorted`'s checker and STLC's `typing` and `lookup` generators, proved by hand, by direct
+   decomposition or by a *bridge* equating the emitted definition with the interpreter at a
+   reconstructed step. They are examples: nothing at this level covers a derivation in general, or the
+   derived enumerators.
 
 ## How the proofs are built
 
@@ -67,7 +74,8 @@ own adequacy lemma and bridge.
   algebra, soundness **and** measure-pair completeness, fuel monotonicity, refutation from a failed
   search (`refutes_of_not_produces`), and the mutually-recursive family form (`genRelFam`).
 - **`LeafSPMF.lean`** — an unconstrained draw at `SGen` reaches its `SPMF` support (`ReachesAll`, a
-  `GenRel`, so `walk fixpoint` proves it per leaf), and the base `Nat` generator's completeness.
+  `GenRel`, so `walk fixpoint` proves it per leaf), and the base `Nat` draw's completeness up to its
+  size.
   A generator emitted under `specimen.emitBasalt` is polymorphic in Basalt's `Gen` class, so the same
   emitted definition is read at `SPMF` for reasoning and at `Plausible.Gen` for running.
 - **`Specimen.Enum.Laws`** — the laws of the enumeration readings hosted in `Specimen.Enum`: at
@@ -89,7 +97,7 @@ emitter, the scorer's schedule, the dispatch guards or the weights, and they sto
 - **`DerivedCheckerSoundness.lean`** — the checker `derive_checker` emits for `Sorted`, proved sound
   through the generic two-counter theory.
 - **`StlcMeasures.lean`** — the budget measures for the derived STLC generators (`budget`, `tdepth`,
-  `varBound`, and the type-draw budget `tyNeed` through `outTy`), plus completeness of the derived
+  `varBound`, `leafBound`, and the type-draw budget `tyNeed` through `outTy`), plus completeness of the derived
   unconstrained `type` generator.
 - **`StlcGeneratorSoundness.lean`** — the derived well-typed-term generator is sound at `SPMF`, by
   direct decomposition of the emitted pools; with non-vacuity witnesses.
@@ -114,8 +122,9 @@ Unconditional completeness is false by design: the emitted `size = 0` pool withh
 constructor, and the schedule halves `size` at branching constructors — a balanced binary tree of
 constructor depth `d` genuinely needs `size ≈ 2^d`. Completeness statements therefore carry a measure
 pair `(φ, σ)` — fuel and size — plus, where the emitted code delegates at `initSize`, bounds like
-`varBound` (de Bruijn indices the `lookup` producer must reach) and `tyNeed` (depth of the types the
-`TApp` branch draws unconstrained). The emitted `BacktrackGenFor` instance hard-wires the delegated
+`leafBound` (de Bruijn indices the `lookup` producer must reach, and literals the unconstrained `Nat`
+draw reaches only up to its size) and `tyNeed` (depth of the types the `TApp` branch draws
+unconstrained). The emitted `BacktrackGenFor` instance hard-wires the delegated
 fuel to `10000`, which is a real (if remote) incompleteness ceiling, and it is visible in the
 side conditions.
 

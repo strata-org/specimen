@@ -39,8 +39,9 @@ inductive Ev : Nat → Prop
 
 /-! ### Checker
 
-`decEvAux` is built from `checkerBacktrack` exactly as specimen emits a `DecOpt` instance: one
-thunked sub-checker per constructor, recursion guarded by fuel.
+`decEvAux` is built from `checkerBacktrack` in the shape specimen emits a `DecOpt` instance: one
+thunked sub-checker per constructor, recursion guarded by fuel (one counter, where the emitted checker
+has three: fuel, initial size and size).
 * constructor `z` concludes `Ev 0`      → the sub-checker verifies `n = 0`;
 * constructor `ss` concludes `Ev (m+2)` from `Ev m` → match `n = m+2`, then check `Ev m` recursively.
 -/
