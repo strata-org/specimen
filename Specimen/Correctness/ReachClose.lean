@@ -258,6 +258,11 @@ such a goal's proof depends on no other choice, so a failure stands for the whol
 the start of each `reach_close`. -/
 initialize closedFailures : IO.Ref (Std.HashMap UInt64 (Std.HashSet Expr)) ← IO.mkRef {}
 
+/-- The goal types (instantiated) that `splitProjMVars` found nothing to split in, by thread: a type
+that has not changed since has still nothing, so the search, which looks at every goal at every step,
+reads each type once. Cleared at the start of each `reach_close`. -/
+initialize noProjTypes : IO.Ref (Std.HashMap UInt64 (Std.HashSet Expr)) ← IO.mkRef {}
+
 
 /-- Attempts by the kind of goal they choose for (diagnostics, `SPECIMEN_REACH_STATS`). -/
 initialize kindCountsByTid : IO.Ref (Std.HashMap UInt64 (Std.HashMap String Nat)) ← IO.mkRef {}
@@ -353,11 +358,17 @@ def partNeeds? (ty : Expr) : Option (List Expr) :=
     by `(?a, ?b)`, since unification can solve `?a =?= t` but not `?x.1 =?= t`. -/
 def splitProjMVars (g : MVarId) : MetaM Unit := g.withContext do
   let ty ← instantiateMVars (← g.getType)
+  let tid ← IO.getTID
+  if ((← noProjTypes.get).getD tid {}).contains ty then return
   let r ← IO.mkRef (#[] : Array MVarId)
   Meta.forEachExpr ty fun e => do
     if e.isAppOfArity ``Prod.fst 3 || e.isAppOfArity ``Prod.snd 3 then
       if let .mvar m := e.appArg! then
         unless (← r.get).contains m do r.modify (·.push m)
+  -- No projection of a metavariable: nothing to split now, nor in this type later.
+  if (← r.get).isEmpty then
+    noProjTypes.modify fun m => m.insert tid ((m.getD tid {}).insert ty)
+    return
   for m in ← r.get do
     if ← m.isAssigned then continue
     unless (← m.getKind).isNatural do continue
@@ -1408,7 +1419,7 @@ elab_rules : tactic
     if reachStatsOn then (do let tid ← IO.getTID; kindCountsByTid.modify (·.insert tid {}) : IO Unit)
     let ctr ← IO.mkRef 0
     let headCache ← IO.mkRef {}
-    (do let tid ← IO.getTID; closedFailures.modify (·.insert tid {}) : IO Unit)
+    (do let tid ← IO.getTID; closedFailures.modify (·.insert tid {}); noProjTypes.modify (·.insert tid {}) : IO Unit)
     -- A branch the case cannot be in, seen at once (a check's verdict against its premise, a
     -- constructor clash), before any choice is searched for it.
     let tc ← IO.monoNanosNow
