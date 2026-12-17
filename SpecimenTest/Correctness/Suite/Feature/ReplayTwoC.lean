@@ -22,3 +22,5 @@ end ReplayTwo
 /-- info: 'ReplayTwo.specimen_gen_ReplayTwo_Two_1_2__SpecimenTest_Correctness_Suite_Feature_ReplayTwoC_ReplayTwo.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms ReplayTwo.specimen_gen_ReplayTwo_Two_1_2__SpecimenTest_Correctness_Suite_Feature_ReplayTwoC_ReplayTwo.sound
+
+#specimen_audit "ReplayTwo"
