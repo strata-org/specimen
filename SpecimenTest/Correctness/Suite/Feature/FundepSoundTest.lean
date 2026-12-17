@@ -81,11 +81,14 @@ inductive HT : Nat → Ex → Ty → Nat → Prop
 
 derive_mutual
   generator (fun c ty => ∃ e k, HT c e ty k),
-  generator (fun c e => ∃ ty k, HT c e ty k)
+  generator (fun c e => ∃ ty k, HT c e ty k),
+  generator (fun c e ty => ∃ k, HT c e ty k)
 
 #specimen_prove_sound
 
 open Specimen.Correctness in
 #check @specimen_gen_FundepSoundTest_HT_2_3__SpecimenTest_Correctness_Suite_Feature_FundepSoundTest_FundepSoundTest.floorSound
+
+#check @specimen_gen_FundepSoundTest_HT_3__SpecimenTest_Correctness_Suite_Feature_FundepSoundTest_FundepSoundTest.floorSound
 
 end FundepSoundTest
