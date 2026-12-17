@@ -998,8 +998,10 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
           g.tryClearMany drop
         if (← IO.getEnv "SPECIMEN_REACH_FAILS").isSome then
           timerLog s!"  ARITH {(← Meta.ppGoal g').pretty.take 3000}\n  ENDARITH"
-        let r ← timedT "c_othertac" <| Lean.Elab.Tactic.run g' (evalTactic (← `(tactic|
-          first | assumption | reach_bound)))
+        -- without error recovery: a bound that does not close fails the choice, where recovery would
+        -- admit it and commit the search to a branch whose proof is `sorry`
+        let r ← timedT "c_othertac" <| Term.withoutErrToSorry <| Lean.Elab.Tactic.run g'
+          (Lean.Elab.Tactic.withoutRecover (evalTactic (← `(tactic| first | assumption | reach_bound))))
         unless r.isEmpty do throwError "open"
         return []
       -- a `match` on what the choices fixed (a projection of a tuple, a constructor): reduced, it goes
