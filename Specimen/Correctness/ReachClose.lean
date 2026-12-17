@@ -661,9 +661,9 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
       cands := cands.push (applyC ``ArbitrarySizedComplete.produces)
     -- another enumerator's, at its instance (`specimen.completeAllSorts`)
     if head == ``EnumFor.enum then
-      -- first with the predicate fixed by a hypothesis, then left to the search
-      cands := cands.push (do assumePreds (← applyC ``EnumForComplete.produces))
+      -- the predicate left to the search, then, if that fails, fixed by a hypothesis
       cands := cands.push (applyC ``EnumForComplete.produces)
+      cands := cands.push (do assumePreds (← applyC ``EnumForComplete.produces))
     -- the facts' and hypotheses' conclusions, computed once for the whole search
     for h in facts do
       let c ← match (← headCache.get)[h]? with
