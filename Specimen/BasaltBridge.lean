@@ -108,7 +108,8 @@ def Specimen.Verdict.toCheck : Specimen.Verdict → Except GenError Bool
   | .unknown | .undef => .error Gen.outOfFuelError
 
 /-- A bounded search's answer as a checker reports it: finding no witness is inconclusive, since one
-may lie beyond the budget. -/
+may lie beyond the budget. So a derived checker answers `false` only for a refutation, relative to the
+`DecOpt` instances it calls: it trusts the `ok false` of each, hand-written or derived with the flag off. -/
 def Specimen.Verdict.toCheckBounded : Specimen.Verdict → Except GenError Bool
   | .yes => .ok true
   | .no | .unknown | .undef => .error Gen.outOfFuelError
