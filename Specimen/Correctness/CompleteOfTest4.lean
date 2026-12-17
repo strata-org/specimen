@@ -17,7 +17,6 @@ end
 
 set_option specimen.emitBasalt true
 set_option specimen.emitComplete true
-set_option specimen.reportPhaseTimers true
 set_option specimen.richOutput false
 
 derive_mutual generator (∃ n, EvM n)
