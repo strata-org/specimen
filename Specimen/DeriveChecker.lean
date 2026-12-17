@@ -245,7 +245,6 @@ def deriveScheduledChecker (inductiveProp : TSyntax `term) : TermElabM (TSyntax 
 syntax (name := checker_deriver) "derive_checker" term : command
 
 /-- Command elaborator that produces the function header for the checker -/
-@[command_elab checker_deriver]
 def elabDeriveScheduledChecker : CommandElab := fun stx => do
   match stx with
   | `(derive_checker $indProp:term) => do
@@ -266,4 +265,16 @@ def elabDeriveScheduledChecker : CommandElab := fun stx => do
     -- Elaborate the typeclass instance and add it to the local context
     elabCommand typeclassInstance
 
+  | _ => throwUnsupportedSyntax
+
+/-- `derive_checker t` is `derive_mutual checker t`. -/
+@[command_elab checker_deriver]
+def elabDeriveCheckerDeprecated : CommandElab := fun stx => do
+  match stx with
+  | `(derive_checker $descr:term) => do
+    if Lean.Option.get (← getOptions) specimen.legacyDeriveCommands then
+      return ← elabDeriveScheduledChecker stx
+    if Lean.Option.get (← getOptions) specimen.warnDeprecated then
+      logWarning "`derive_checker` is deprecated: it is now `derive_mutual checker (…)`"
+    elabCommand (← `(derive_mutual checker $descr))
   | _ => throwUnsupportedSyntax

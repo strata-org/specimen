@@ -1,5 +1,8 @@
 import Specimen
 
+-- This file tests what the single-relation commands themselves emit (their own elaborators).
+set_option specimen.legacyDeriveCommands true
+
 /-!
 # Specimen without `Specimen.Basalt`
 

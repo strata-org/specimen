@@ -19,6 +19,9 @@ globs = ["SpecimenTest", "SpecimenTest.Proofs", "SpecimenTest.Correctness.Suite.
 # compiled with the flag off cannot serve one compiled with it on, and `weak.` is required for the modules
 # that never import the option. See Docs/Specimen-Basalt-port.md.
 # leanOptions = { weak.specimen.emitBasalt = true }
+# The suite tests the single-relation commands (`derive_generator` and the others) on purpose, and each says
+# it is deprecated: `SpecimenTest/DeprecatedCommandsTest.lean` pins the warning; the rest do not repeat it.
+leanOptions = { weak.specimen.warnDeprecated = false }
 
 [[lean_lib]]
 name = "Specimen"
