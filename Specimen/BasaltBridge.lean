@@ -134,6 +134,16 @@ instance [Basalt.ArbitrarySized α] [Basalt.SizeBounded α] : Specimen.CheckerSe
 instance (priority := low) [Enum α] : Specimen.CheckerSearchAll α where
   search leafSize k := EnumeratorCombinators.enumerating Enum.enum k leafSize
 
+/-- `Char` and `String` are searched through their size-indexed enumerations, not through the sampler's
+`ArbitrarySized` instance: the sampler draws a string up to the size over every printable character, so
+at leaf size 3 a search would visit 866,000 strings, where `Enum String` lists a few dozen and still
+reaches every string at some size (`Specimen.charAt_surjective`, `Specimen.rootFloor`). -/
+instance (priority := high) : Specimen.CheckerSearchAll Char where
+  search leafSize k := EnumeratorCombinators.enumerating Enum.enum k leafSize
+
+instance (priority := high) : Specimen.CheckerSearchAll String where
+  search leafSize k := EnumeratorCombinators.enumerating Enum.enum k leafSize
+
 /-- An enumerator of a checker's own `derive_mutual` block, which the checker reaches directly
 rather than through `CheckerSearch`: the worker at `Search`, with its own budgets. -/
 def Specimen.searchWorker (s : Specimen.Search α) (k : α → Except GenError Bool) :

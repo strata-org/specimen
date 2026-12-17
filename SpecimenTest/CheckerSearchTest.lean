@@ -66,4 +66,31 @@ instance : Basalt.Arbitrary Big := ⟨Big.mk <$> Basalt.Nat.arbitraryGen⟩
 
 #check_failure (inferInstance : Specimen.CheckerSearchAll Big)
 
+/-! ## `Char` and `String` are searched by their size-indexed enumerations
+
+    The sampler draws a string up to the size over every printable character, so a search over it at leaf
+    size 3 would visit 866,000 strings. `Enum String` lists a few dozen there, and every string appears at
+    some size. -/
+
+/-- info: true -/
+#guard_msgs in
+#eval (Enum.enum (α := String) 3).toList.length < 100
+
+/-- info: true -/
+#guard_msgs in
+#eval (Enum.enum (α := String) 8).toList.length < 2000
+
+-- the strings that appear: the empty string first, and, as the size grows, ones with later characters
+/-- info: ["", " ", "!", "\""] -/
+#guard_msgs in
+#eval (Enum.enum (α := String) 3).toList.take 4
+
+/-- info: true -/
+#guard_msgs in
+#eval ((Enum.enum (α := String) 4500).toList.contains "ab")
+
+/-- info: true -/
+#guard_msgs in
+#eval (Enum.enum (α := Char) 300).toList.contains 'é' && (Enum.enum (α := Char) 95).toList == (List.range 95).map (fun i => Char.ofNat (32 + i))
+
 end CheckerSearchTest
