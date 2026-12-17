@@ -211,6 +211,8 @@ import SpecimenTest.TotalDecOptTest
 -- a check by a total checker is called directly, with no size and no slot of the split
 import SpecimenTest.TotalDirectCallTest
 import SpecimenTest.TotalFallbackClassTest
+-- match trees with Plausible emission, compared with the flat lists at runtime
+import SpecimenTest.MatchTrieFlagOffTest
 
 -- The correctness development is built from `SpecimenTest.Proofs`: it imports Mathlib, whose
 -- root-level names (`Even`, `BinaryTree`, …) clash with this suite's.
