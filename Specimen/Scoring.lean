@@ -1,5 +1,6 @@
 import Specimen.Schedules
 import Specimen.Debug
+import Specimen.Fundep
 import Specimen.ModeProperty
 import Lean
 
@@ -1555,6 +1556,11 @@ structure BudgetAwareScore where
       from `fabrication`: the producer is legitimate, and the constraint appears as another
       relation's output rather than as a check. This is the most-constrained-producer rule. -/
   selectivity    : Nat := 0
+  /-- `specimen.fundep`: steps that check a dependent argument (`[specimen_fundep]`) against a
+      value an earlier step chose, where the determinants are bound and the step could have read
+      it off instead. Such a check accepts only the one value the determinants fix. Ranked above
+      `selectivity`. -/
+  guesses        : Nat := 0
   /-- Whether a call shares the size budget (`Internal`) or spawns a separate instance. -/
   locality       : CallLocality := .Internal
   /-- Source arguments of a step that were generated earlier rather than being inputs. -/
@@ -1572,6 +1578,7 @@ instance : Ord BudgetAwareScore where
     -- also the more terminating one, so density's reward for free production misleads.
     -- `unbounded` outranks both: it decides whether a total worker exists at all.
     (compare a.unbounded b.unbounded).then <|
+    (compare a.guesses b.guesses).then <|
     match compare a.selectivity b.selectivity with
     | .eq => match compare a.density.toNat b.density.toNat with
       | .eq => match compare a.fabrication b.fabrication with
@@ -1593,13 +1600,14 @@ instance : Scorable BudgetAwareScore where
       density := Density.max a.density b.density
       fabrication := a.fabrication + b.fabrication
       selectivity := a.selectivity + b.selectivity
+      guesses := a.guesses + b.guesses
       locality := CallLocality.max a.locality b.locality
       varDeps := a.varDeps + b.varDeps
       inputCheckDeps := a.inputCheckDeps + b.inputCheckDeps }
   isBetter a b := a < b
   bestOf scores := scores.foldl (fun acc s => if s < acc then s else acc) (scores.headD {})
   uncoveredPenalty := { density := .Partial, varDeps := 0 }
-  worst := { unbounded := 1, density := .Checking, fabrication := 100, selectivity := 100, locality := .SameIndExt, varDeps := 1000, inputCheckDeps := 100 }
+  worst := { unbounded := 1, density := .Checking, fabrication := 100, selectivity := 100, guesses := 100, locality := .SameIndExt, varDeps := 1000, inputCheckDeps := 100 }
   badness s :=
     -- A weighted blend feeding the emitted weight buckets and widget colours; `Ord` above
     -- is what the search orders by. This approximates that order without refining it:
@@ -1637,6 +1645,7 @@ def unboundedSteps (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry)
   unless (key.deriveSort == .Checker || key.deriveSort == .Enumerator ||
         (key.deriveSort == .Generator && Lean.Option.get (← getOptions) specimen.preferTotal)) &&
       Lean.Option.get (← getOptions) specimen.emitTotal do return 0
+  if (← Specimen.knownInfinite.get).contains key then return 0
   match step with
   | .Unconstrained .. => pure 1
   | .SuchThat outputs (.NonRec (indName, args)) ps =>
@@ -1651,10 +1660,55 @@ def unboundedSteps (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry)
     pure (if (← unboundedDep memo depKey args) then 1 else 0)
   | _ => pure 0
 
+/-- The declared dependencies of a relation (`Fundep.depsOf`), cached. -/
+initialize fundepCache : IO.Ref (Std.HashMap Name (List Specimen.Fundep.Dep)) ← IO.mkRef {}
+
+def cachedDeps (rel : Name) : MetaM (List Specimen.Fundep.Dep) := do
+  if let some d := (← fundepCache.get)[rel]? then return d
+  let d ← try Specimen.Fundep.depsOf rel catch _ => pure []
+  fundepCache.modify (·.insert rel d)
+  return d
+
+/-- `specimen.fundep`, a generator's step: the number of guesses (`BudgetAwareScore.guesses`). A
+    step on a relation with a declared dependency whose determinants are bound (not outputs of the
+    step) guesses at each dependent argument that is not an output of the step and has a variable
+    that is not an input (an earlier step chose it). An equality `a = id fd_…` that `fundepRewrite`
+    added stands for the dependent argument `a`: checking it guesses if `a` has such a variable. -/
+def fundepGuesses (key : SpecKey) (inputVars : Std.HashSet Name) (step : ScheduleStep) : MetaM Nat := do
+  unless key.deriveSort != .Theorem && specimen.fundep.get (← getOptions) do return 0
+  let (src, outs) : Source × List Name := match step with
+    | .Check src _ => (src, [])
+    | .SuchThat vs src _ => (src, vs.map (·.1))
+    | .Unconstrained v src _ => (src, [v])
+    | .Match .. => (.NonRec (.anonymous, []), [])
+  let .NonRec (rel, args) := src | return 0
+  let chosen (a : ConstructorExpr) : Bool :=
+    let vs := Schedules.varsInConstructorExpr a
+    !(vs.any outs.contains) && vs.any (!inputVars.contains ·)
+  let isFd : ConstructorExpr → Bool
+    | .FuncApp f [.Unknown v] => f == ``id && (toString v).startsWith "fd_"
+    | .FuncApp f [_, .Unknown v] => f == ``id && (toString v).startsWith "fd_"
+    | _ => false
+  if rel == ``Eq then
+    match args with
+    | [_, a, b] => return if (isFd b && chosen a) || (isFd a && chosen b) then 1 else 0
+    | _ => return 0
+  let mut n := 0
+  for d in ← cachedDeps rel do
+    let detBound := d.determinants.all fun i => match args[i]? with
+      | some a => !(Schedules.varsInConstructorExpr a).any outs.contains
+      | none => false
+    unless detBound do continue
+    for j in d.dependents do
+      if let some a := args[j]? then
+        if chosen a then n := n + 1
+  return n
+
 def budgetAwareStepScorer : StepScorer BudgetAwareScore := fun key memo inputVars step => do
   let s ← budgetAwareStepScorer₀ key memo inputVars step
   let unbounded ← unboundedSteps key memo step
-  return { s with unbounded }
+  let guesses ← fundepGuesses key inputVars step
+  return { s with unbounded, guesses }
 
 where budgetAwareStepScorer₀ : StepScorer BudgetAwareScore := fun key memo inputVars step => do
   -- Checkers/enumerators verify a (mostly) fixed proposition, so any value they
