@@ -1264,7 +1264,10 @@ elab_rules : command
   | `(#specimen_prove_part $i of $n) => do
     let some r := specimenSplitExt.getState (← getEnv)
       | throwError "#specimen_prove_part: import the file that runs `#specimen_prove_setup`"
-    withRecordedScope r <| withProofOptions do
+    -- a slice's search is cut short (`specimen.reachSliceLimit`): what it does not close the assembly does
+    let lim := specimen.reachSliceLimit.get r.opts
+    withRecordedScope r <| withProofOptions <|
+        withScope (fun sc => { sc with opts := specimen.reachAttemptLimit.set sc.opts lim }) do
       let counts := specimenPartCountExt.getState (← getEnv)
       let mut off := 0
       for k in r.large do
