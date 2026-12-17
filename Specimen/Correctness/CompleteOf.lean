@@ -1003,8 +1003,9 @@ syntax (name := specimenAuditRecord) "#specimen_audit_record" : command
 law (`sound`, `checkSound`, `searchSound`, `complete`, `instComplete`, `searchHits`), and how many
 `complete` theorems depend on an axiom other than `propext`, `Classical.choice` and `Quot.sound`
 (stopping at what imported `#specimen_audit_record`s found depends on none). An error if a worker
-lacks a law that its sort's proved laws include (`laws missing`), or if a law depends on another
-axiom. -/
+lacks a law (`laws missing`): the ones its derivation asked for, and besides every worker's soundness
+and every generator's completeness (`missingLaws`), so it is for derivations that ask for every law;
+or if a law depends on another axiom. -/
 syntax (name := specimenAudit) "#specimen_audit " str : command
 
 @[command_elab specimenAudit] def elabSpecimenAudit : CommandElab := fun stx => do
