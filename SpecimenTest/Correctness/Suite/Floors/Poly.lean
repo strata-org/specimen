@@ -25,6 +25,9 @@ inductive Interleaves {α β : Type} : List α → List β → List (α ⊕ β) 
 | left_cons : Interleaves xs ys zs → Interleaves (x :: xs) ys (Sum.inl x :: zs)
 | right_cons : Interleaves xs ys zs → Interleaves xs (y :: ys) (Sum.inr y :: zs)
 
+-- A relation with a type parameter gets no floor, and the derivation says so (the others, here, the same).
+/-- warning: specimen.deriveFloors: no floor for the generator of SuiteF.Poly.Contains[2]: a relation with a type parameter gets none, so its size split runs with floor 0 at every call -/
+#guard_msgs (warning, drop info, substring := true) in
 set_option specimen.sizeSplit true in
 set_option specimen.deriveFloors true in
 set_option specimen.emitSound true in
