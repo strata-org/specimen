@@ -366,7 +366,14 @@ elab "floor_close_core" : tactic => withMainContext do
           if d.isImplementationDetail then continue
           if (← instantiateMVars d.type).isForall then continue
           out := out ++ s!"{d.userName} : {← Meta.ppExpr d.type}\n"
-        return out ++ s!"⊢ {← Meta.ppExpr (← g.getType)}"
+        out := out ++ s!"⊢ {← Meta.ppExpr (← g.getType)}"
+        -- the rules of the floor that cost something: the rest are `none`
+        let tgt ← whnfR (← instantiateMVars (← g.getType))
+        if tgt.isAppOfArity ``LE.le 4 && (tgt.getArg! 2).isAppOfArity ``minFloor 1 then
+          if let some (_, elems) := (tgt.getArg! 2).appArg!.listLit? then
+            for e in elems do
+              unless e.isAppOfArity ``Option.none 1 do out := out ++ s!"\n  rule: {← Meta.ppExpr e}"
+        return out
       timerLog s!"  floor_close FAILED:\n{shown.take 6000}"
       throw e
   replaceMainGoal r
