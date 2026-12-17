@@ -3398,13 +3398,31 @@ elab_rules : command
     -- The steps imported replays ran: a step recorded twice (a search run again once the soundness it
     -- reads is proved) runs both times here.
     let done := specimenSoundReplayedExt.getState (← getEnv)
+    let floors := Lean.Option.get (← getOptions) specimen.replayFloors
     for c in calls do
       let key := soundCallKey c
       if done.contains key then continue
+      if !floors && c matches .floors .. then continue
       runSoundCall c soundNames
       modifyEnv (specimenSoundReplayedExt.addEntry · key)
       for n in soundCallNames c (← getEnv) do
         unless soundNames.contains n do soundNames := soundNames.push n
+
+/-- `#specimen_prove_floors i of n`: every `n`-th of the floors' proofs the imported derivations
+recorded (`specimen.deferSound`), from the `i`-th, that no imported file proved: a soundness replay
+run with `specimen.replayFloors` off leaves them to files Lake checks in parallel. -/
+syntax "#specimen_prove_floors " num &" of " num : command
+
+elab_rules : command
+  | `(#specimen_prove_floors $i of $n) => do
+    let done := specimenSoundReplayedExt.getState (← getEnv)
+    let floors := (specimenSoundCallsExt.getState (← getEnv)).filter (· matches .floors ..)
+    let mut k := 0
+    for c in floors do
+      if k % n.getNat == i.getNat && !done.contains (soundCallKey c) then
+        runSoundCall c #[]
+        modifyEnv (specimenSoundReplayedExt.addEntry · (soundCallKey c))
+      k := k + 1
 
 /-- Emit compiled SCC components: each multi-def component as a single `mutual … end`
     block, single defs directly, followed by their instances at the given visibility. -/

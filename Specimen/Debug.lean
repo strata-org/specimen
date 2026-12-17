@@ -321,6 +321,12 @@ register_option specimen.admitFailedParts : Bool := {
     later derivations assume the admitted instance: run `#specimen_audit` whenever this is on"
 }
 
+register_option specimen.replayFloors : Bool := {
+  defValue := true
+  descr := "in `#specimen_sound_replay`, also prove the floors' lower bounds; off, they are left to \
+    `#specimen_prove_floors i of n`, in files Lake checks in parallel"
+}
+
 register_option specimen.deferSound : Bool := {
   defValue := false
   descr := "with specimen.emitSound, record the soundness proofs' steps instead of running them, for \
