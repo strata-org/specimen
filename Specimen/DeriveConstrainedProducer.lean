@@ -3358,16 +3358,31 @@ def runSoundCall (c : SoundCall) (soundNames : Array Name) : CommandElabM Unit :
       if let some h ← specimenCheckSoundHook.get then h w cks soundNames
   | .floors gs => if let some h ← specimenFloorHook.get then h gs
 
+/-- The workers a soundness step is about. -/
+def soundCallWorkers : SoundCall → Array Name
+  | .gens gs => gs.map (·.1)
+  | .search ens => ens
+  | .check w cks => w.map (·.1) ++ cks.map (·.1)
+  | .floors gs => gs.map (·.1)
+
 /-- The theorems a soundness step proves, those it did. -/
 def soundCallNames (c : SoundCall) (env : Environment) : Array Name :=
-  let ws : Array Name := match c with
-    | .gens gs => gs.map (·.1)
-    | .search ens => ens
-    | .check w cks => w.map (·.1) ++ cks.map (·.1)
-    | .floors gs => gs.map (·.1)
+  let ws := soundCallWorkers c
   let cands := ws.foldl (fun acc w => acc ++ #[w ++ `sound, w ++ `checkSound, w ++ `searchFinds,
     w ++ `searchSound, w ++ `floorSound]) #[]
   cands.filter env.contains
+
+/-- The soundness steps some module replayed already (`#specimen_sound_replay`), by step kind and
+workers: a file that imports one replay and replays another derivation's steps runs only those. -/
+initialize specimenSoundReplayedExt : SimplePersistentEnvExtension String (Std.HashSet String) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := fun s e => s.insert e
+    addImportedFn := fun as => as.foldl (fun s a => a.foldl (fun s e => s.insert e) s) {} }
+
+/-- A soundness step's key for `specimenSoundReplayedExt`. -/
+def soundCallKey (c : SoundCall) : String :=
+  let kind := match c with | .gens .. => "gens" | .search .. => "search" | .check .. => "check" | .floors .. => "floors"
+  kind ++ ":" ++ ",".intercalate ((soundCallWorkers c).toList.map toString)
 
 /-- `#specimen_sound_replay`: the soundness steps an imported `derive_mutual` recorded
 (`specimen.deferSound`), run here in order. -/
@@ -3381,7 +3396,10 @@ elab_rules : command
       for suffix in [`sound, `checkSound, `searchSound, `searchFinds] do
         if (← getEnv).contains (w ++ suffix) then soundNames := soundNames.push (w ++ suffix)
     for c in calls do
+      let key := soundCallKey c
+      if (specimenSoundReplayedExt.getState (← getEnv)).contains key then continue
       runSoundCall c soundNames
+      modifyEnv (specimenSoundReplayedExt.addEntry · key)
       for n in soundCallNames c (← getEnv) do
         unless soundNames.contains n do soundNames := soundNames.push n
 
