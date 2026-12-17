@@ -24,6 +24,8 @@ elab_rules : tactic
     try Lean.Elab.Tactic.evalTactic t
     finally
       timerLog s!"  ptime {n.getString} {((← IO.monoNanosNow) - t0) / 1000000} ms tid {← IO.getTID} at {t0 / 1000000}"
+      -- a long task's step totals (the other tasks' too, which it usually outlasts)
+      if (← IO.monoNanosNow) - t0 > 200000000000 then reportTacticTimes s!"{n.getString}:"
 
 /-- The step `stepS` (a definition of the step's statement) proved as `stepN` from parts proved in
 parallel: `pre` (after `delta stepS; intro f ih`) splits it into goals, each stated over its context as
