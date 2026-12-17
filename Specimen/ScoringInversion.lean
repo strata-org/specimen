@@ -14,6 +14,15 @@ then asks the recursive call for an `x₁` whose capabilities are exactly `c₁`
 `Expr`, a `Key`) such a schedule never succeeds, and it needs a mode of the relation with that output
 as an input, which the forward schedule does not.
 
+The same holds across relations: a value built from a free draw — drawn here, or taken from an
+output position another relation's mode builds from one (`InductiveSchedule.inventedOutputIdxs`) —
+handed as an input to a call that is not total in it. `iteAnyBool`'s `CapMerge (id c₁) c₂ c₁₂`
+invents `c₂` (its `right` rule draws an `Expr` and a `Key`) and then asks `ReachExpr` for a branch
+whose capabilities are exactly `c₂`; producing `c₂` with the branch and merging after does not. A
+callee whose mode is unknown, or provisional in bound mode, is read at its best: total, inventing
+nothing. Fabrication in this sense is not charged by `fabrication`, which counts only for checkers
+and enumerators.
+
 Like `selectivity`, the term corrects `density`, which rewards the free producer; unlike it, the
 right producer is not a finite pin but a call of the relation itself. It is not part of `badness`,
 so a constructor with no other schedule keeps its weight.
@@ -39,6 +48,7 @@ instance : Ord InversionAwareScore where
   compare a b :=
     -- `unbounded` first, as in `BudgetAwareScore`.
     (compare a.base.unbounded b.base.unbounded).then <|
+    (compare a.base.guesses b.base.guesses).then <|
     (compare (a.base.selectivity + a.inversion) (b.base.selectivity + b.inversion)).then
       (compare a.base b.base)
 
@@ -66,7 +76,9 @@ private def isSelfCall (key : SpecKey) : Source → Bool
   | .NonRec (relName, _) => relName == key.inductiveName
   | .MutRec .. => false
 
-/-- The inversions of a generator schedule (see the module docstring). -/
+/-- The inversions of a generator schedule within the relation being derived (see the module
+docstring); the scorer, `InversionState.push`, also counts those across relations, which need the
+memo. -/
 def inversionOf (key : SpecKey) (steps : List ScheduleStep) : Nat := Id.run do
   if key.deriveSort != .Generator then return 0
   let mut produced : Std.HashSet Name := {}
@@ -96,6 +108,24 @@ def inversionOf (key : SpecKey) (steps : List ScheduleStep) : Nat := Id.run do
         if isSelfCall key src then fromSelf := fromSelf.insert n
     | _ => pure ()
   return inversion
+
+private partial def patNames : Pattern → List Name
+  | .UnknownPattern u => [u]
+  | .CtorPattern _ ps => ps.flatMap patNames
+  | .LitPattern _ => []
+
+/-- Whether a pattern can fail: a literal, or a constructor of a type with more than one. -/
+private partial def refutable : Pattern → MetaM Bool
+  | .UnknownPattern _ => pure false
+  | .LitPattern _ => pure true
+  | .CtorPattern c ps => do
+    let many : Bool ← match (← getEnv).find? c with
+      | some (.ctorInfo ci) => match (← getEnv).find? ci.induct with
+        | some (.inductInfo ii) => pure (decide (ii.ctors.length > 1))
+        | _ => pure true
+      | _ => pure true
+    if many then return true
+    ps.anyM refutable
 
 private def argsOf : Source → List ConstructorExpr
   | .NonRec (_, args) | .Rec _ args | .MutRec _ args => args
@@ -127,7 +157,8 @@ dependency taken at its best (`Total`, no fabrication): a lower bound for whatev
 def inversionAwareStepScorer : StepScorer InversionAwareScore := fun key memo inputVars step => do
   let s ← inversionAwareStepScorer₀ key memo inputVars step
   let unbounded ← unboundedSteps key memo step
-  return { s with base := { s.base with unbounded } }
+  let guesses ← fundepGuesses key inputVars step
+  return { s with base := { s.base with unbounded, guesses } }
 where inversionAwareStepScorer₀ : StepScorer InversionAwareScore := fun key memo inputVars step => do
   let isChecker := key.deriveSort == .Checker || key.deriveSort == .Enumerator
   match step with
@@ -179,6 +210,16 @@ structure InversionState where
   finitePinnable : Std.HashSet Name := {}
   fromSelf : Std.HashSet Name := {}
   inversion : Nat := 0
+  /-- Variables built from a free draw: drawn by an `Unconstrained` step, or output by another
+      relation's mode at a position it builds from one. -/
+  drawn : Std.HashSet Name := {}
+  /-- The calls of the relation being derived each variable depends on, numbered in order. -/
+  origins : Std.HashMap Name (Std.HashSet Nat) := {}
+  selfCalls : Nat := 0
+  /-- The step that drew each variable in `drawn`, and the draws already charged. -/
+  drawnBy : Std.HashMap Name Nat := {}
+  chargedDraws : Std.HashSet Nat := {}
+  stepNo : Nat := 0
   deriving Inhabited
 
 deriving instance TypeName for InversionState
@@ -193,7 +234,10 @@ def InversionState.push (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry) (
   if key.deriveSort == .Generator then
     if let some src := src? then
       if let some args := otherModeCall key src then
+        -- a position the requested mode takes as input (a type) is one this relation is built to hit
+        let roots := (← Specimen.rootModes.get).filter (·.1 == key.inductiveName)
         for p in key.outputIndices do
+          if roots.any (fun (_, outs) => !outs.contains p) then continue
           match args[p]? with
           | some (.Unknown v) =>
             if st.produced.contains v && !st.fromSelf.contains v then st := { st with inversion := st.inversion + 1 }
@@ -202,14 +246,102 @@ def InversionState.push (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry) (
       if relName != key.inductiveName then
         if (args.flatMap varsInConstructorExpr).any (fun v => st.produced.contains v && !st.fromSelf.contains v) then
           st := { st with inversion := st.inversion + 1 }
+    -- a value built from a free draw handed, as an input, to a call of another relation that is not
+    -- total in it: the call has to accept the value, and a mode producing it is the alternative
+    if let .SuchThat outputs src _ := step then
+      let callee? : Option (List ConstructorExpr × Option SpecKey) := match src with
+        | .NonRec (relName, args) =>
+          if relName == key.inductiveName then none else
+          let outputIdxs := outputs.filterMap fun (n, _) =>
+            args.findIdx? fun a => match a with | .Unknown v => v == n | _ => false
+          some (args, some { inductiveName := relName, outputIndices := outputIdxs,
+                             deriveSort := key.deriveSort })
+        | .MutRec _ args => some (args, none)
+        | .Rec .. => none
+      if let some (args, depKey?) := callee? then
+        let outNames := outputs.map (·.1)
+        let hits := (args.flatMap varsInConstructorExpr).eraseDups.filter fun v =>
+          st.drawn.contains v && !outNames.contains v
+        if !hits.isEmpty then
+          -- an unknown mode is read at its best (total), so a prefix's count bounds its completions
+          let total ← match depKey? with
+            | some k => pure ((← depBase memo k).map (·.density == .Total) |>.getD true)
+            | none => pure false
+          if !total then st := { st with inversion := st.inversion + hits.length }
+    -- a freely drawn value handed to a call of this relation: the call must hit it, once per draw
+    if let .SuchThat outputs src _ := step then
+      if isSelfCall key src then
+        let outNames := outputs.map (·.1)
+        let draws := (argsOf src |>.flatMap varsInConstructorExpr).eraseDups.filterMap fun v =>
+          if outNames.contains v then none else st.drawnBy[v]?
+        for d in draws.eraseDups do
+          unless st.chargedDraws.contains d do
+            st := { st with inversion := st.inversion + 1, chargedDraws := st.chargedDraws.insert d }
+    -- a refutable match on what a call of this relation built: it is kept only if it fits
+    if let .Match _ n p := step then
+      if st.fromSelf.contains n then
+        if ← refutable p then st := { st with inversion := st.inversion + 1 }
+        st := { st with fromSelf := (patNames p).foldl (·.insert ·) st.fromSelf }
+    -- a step that can fail, given values two calls of this relation built independently: most pairs
+    -- are rejected, where producing the second from the first would not be
+    let inNames : List Name := match step with
+      | .SuchThat outputs src _ =>
+        (argsOf src |>.flatMap varsInConstructorExpr).eraseDups.filter fun v => !outputs.any (·.1 == v)
+      | .Check src _ => (argsOf src |>.flatMap varsInConstructorExpr).eraseDups
+      | .Match _ n _ => [n]
+      | .Unconstrained .. => []
+    let canFail : Bool ← match step with
+      -- a negated check rejects only what the relation names, so it is not counted
+      | .Check _ positive => pure positive
+      | .SuchThat outputs src _ => match src with
+        | .Rec .. | .MutRec .. => pure true
+        | .NonRec (relName, args) =>
+          if relName == key.inductiveName then pure true else
+          let outputIdxs := outputs.filterMap fun (n, _) =>
+            args.findIdx? fun a => match a with | .Unknown v => v == n | _ => false
+          let k : SpecKey := { inductiveName := relName, outputIndices := outputIdxs, deriveSort := key.deriveSort }
+          pure ((← depBase memo k).map (·.density != .Total) |>.getD false)
+      | _ => pure false
+    let inOrigins := inNames.filterMap fun v => match st.origins[v]? with
+      | some o => if o.isEmpty then none else some o
+      | none => none
+    let sub (a b : Std.HashSet Nat) : Bool := a.toList.all b.contains
+    if canFail && inOrigins.any (fun a => inOrigins.any fun b => !sub a b && !sub b a) then
+      st := { st with inversion := st.inversion + 1 }
+    let mut outOrigin : Std.HashSet Nat := inOrigins.foldl (fun acc o => o.fold (·.insert ·) acc) {}
+    let outNames : List Name := match step with
+      | .SuchThat outputs _ _ => outputs.map (·.1)
+      | .Match _ _ p => patNames p
+      | .Unconstrained n _ _ => [n]
+      | .Check .. => []
+    if let .SuchThat _ src _ := step then
+      if isSelfCall key src then
+        outOrigin := outOrigin.insert st.selfCalls
+        st := { st with selfCalls := st.selfCalls + 1 }
+    st := { st with origins := outNames.foldl (fun m n => m.insert n outOrigin) st.origins }
     if let .SuchThat outputs src _ := step then
       if isSelfCall key src then
         st := { st with fromSelf := outputs.foldl (fun s (n, _) => s.insert n) st.fromSelf }
   -- selectivity
   match step with
-  | .Unconstrained name _ _ => st := { st with produced := st.produced.insert name }
-  | .SuchThat outputs src _ =>
+  | .Unconstrained name _ _ => st := { st with produced := st.produced.insert name, drawn := st.drawn.insert name,
+                                               drawnBy := st.drawnBy.insert name st.stepNo }
+  | .SuchThat outputs src ps =>
     st := { st with produced := outputs.foldl (fun s (n, _) => s.insert n) st.produced }
+    -- outputs another relation's mode builds from a free draw count as drawn
+    if key.deriveSort == .Generator then
+      if let .NonRec (relName, args) := src then
+        if relName != key.inductiveName then
+          let idxOf (n : Name) := args.findIdx? fun a => match a with | .Unknown v => v == n | _ => false
+          let outIdxs := outputs.filterMap fun (n, _) => idxOf n
+          let ds := match ps with | .Generator => DeriveSort.Generator | .Enumerator => .Enumerator
+          let pk : SpecKey := { inductiveName := relName, outputIndices := outIdxs, deriveSort := ds }
+          -- read as `depBase` does: a mode unknown, or provisional in bound mode, invents nothing
+          let known := (← depBase memo pk).isSome
+          let bad := if known then (match memo[pk]? with | some (.done d) => d.inventedOutputIdxs | _ => []) else []
+          for (n, _) in outputs do
+            if (idxOf n).any bad.contains then
+              st := { st with drawn := st.drawn.insert n, drawnBy := st.drawnBy.insert n st.stepNo }
     if let .NonRec (relName, args) := src then
       let pinned ← finitePinnedArgPositions relName
       for (n, _) in outputs do
@@ -219,7 +351,7 @@ def InversionState.push (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry) (
   if let some (.NonRec (relName, args)) := src? then
     for i in ← finitePinnedArgPositions relName do
       if let some (.Unknown v) := args[i]? then st := { st with finitePinnable := st.finitePinnable.insert v }
-  return st
+  return { st with stepNo := st.stepNo + 1 }
 
 /-- The score of the schedule the state is of. -/
 def InversionState.finish (st : InversionState) : InversionAwareScore :=
