@@ -13,7 +13,8 @@ It is a drop-in replacement, run for run: the same draws from the same `StdGen` 
 `Plausible.Gen.choose` computes), the same search over branches, the same `default`
 (`refute`, as `[Gen G]` makes it in derived code), the same failures, so the same values from the same
 seed. `Specimen.SamplerAgreement` proves each operation commutes with the reading of a `Sampler` as a
-`BasaltSampler`. The one change is inside the search: the total weight is carried rather than summed
+`BasaltSampler`, from which the agreement of a derived generator follows (checked on two by
+`SpecimenTest.SamplerAgreementTest`). The one change is inside the search: the total weight is carried rather than summed
 again after every draw, which changes no draw.
 -/
 

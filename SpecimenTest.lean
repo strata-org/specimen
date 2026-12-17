@@ -196,6 +196,8 @@ import SpecimenTest.BasaltNotImportedTest
 import SpecimenTest.BasaltDependencyLookupTest
 -- Constraint propagation for polymorphic dependencies (issue #38)
 import SpecimenTest.PolymorphicDepConstraints
+-- a derived generator draws the same at `Sampler` as at `BasaltSampler`
+import SpecimenTest.SamplerAgreementTest
 -- an anonymous parameter is a variable, in the deriver, the `specimen` tactic and the interpreter
 import SpecimenTest.AnonymousBinderTest
 

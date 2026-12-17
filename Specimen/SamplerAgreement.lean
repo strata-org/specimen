@@ -7,8 +7,11 @@ import Specimen.BasaltBridge
 `Sampler.toBasalt` reads a `Sampler` run as a `BasaltSampler` one, and every operation a derived
 generator is built from commutes with it: `pure`, `bind`, a draw, `default`, a refutation, a labelled
 failure, `backtrack` and `pick`. A derived generator is polymorphic in its monad and built from these
-alone, so at `Sampler` it is the reading of itself at `BasaltSampler`; and running either at Plausible
-is the same (`toPlausibleGen_toBasalt`). So the same seed gives the same value, or the same error.
+alone, so its agreement at the two monads follows from theirs, by parametricity; that step is an
+argument, not a theorem in this file, and a definition by `partial_fixpoint` (`Basalt.Nat.arbitraryGen`,
+which a size-ignoring `ArbitrarySized` reaches) has no agreement lemma of its own. Running either at
+Plausible is the same (`toPlausibleGen_toBasalt`). `SpecimenTest.SamplerAgreementTest` checks the
+whole-generator claim on derived generators: the same seed gives the same value, or the same error.
 -/
 
 namespace Specimen.Sampler

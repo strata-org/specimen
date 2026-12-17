@@ -859,7 +859,10 @@ private def truncationBranch (sort : DeriveSort) (steps : List ScheduleStep) (ou
     branch fails with their labels joined, as the search over the separate branches would, since
     those cannot succeed and draw nothing. Every pick of a separate branch was a wasted step — with 67
     recursive constructors, `HasType`'s pool spent 39% of its picks on them. Its guard is the
-    disjunction of theirs: where none holds, every truncation refutes. -/
+    disjunction of theirs: where none holds, every truncation refutes. The bodies are a strict list,
+    so each pick of the joined branch evaluates all of them, with their input-only `DecOpt` checks:
+    a net win for Cedar's, but a relation with expensive checks on many recursive constructors pays
+    for every one where a search that succeeded on a non-recursive branch could have stopped earlier. -/
 private def truncationPool (sort : DeriveSort) (ts : Array Truncation) :
     TermElabM (Array (TSyntax `term)) := do
   let guarded (g? : Option (TSyntax `term)) (t : TSyntax `term) : TermElabM (TSyntax `term) := do
