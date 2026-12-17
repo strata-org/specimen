@@ -424,6 +424,21 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
   let kinds ← active.mapM fun g => do
     let ty ← instantiateMVars (← g.getType)
     return (g, ← headKind ty, ty.hasExprMVar)
+  -- An equation set to wait for the choices, once the goals left are only bounds on the witnesses it
+  -- fixes (`0 < q.1`, `q` from `(if … then some (4, f) else none) = some q`): the calls it waited for
+  -- have been made, and `rfl` now closes it, fixing them.
+  let isCmp (g : MVarId) : MetaM Bool := do
+    let ty ← whnfR (← instantiateMVars (← g.getType))
+    return ty.isAppOf ``LT.lt || ty.isAppOf ``LE.le
+  if !waiting.isEmpty && active.length < gs.length &&
+      (← kinds.allM (fun (g, k, mv) => return k == "other" && mv && (← isCmp g))) then
+    for w in gs.filter (waiting.contains ·) do
+      let s ← saveState
+      try
+        w.refl
+        return ← reachSolveCore ctr headCache facts (gs.filter (· != w)) deferred (depth + 1)
+          (waiting.filter (· != w))
+      catch _ => s.restore
   -- Equations first, since they fix values; then decompositions; then calls; a bound waits until
   -- the choices have fixed it.
   -- A producer whose program mentions an output still to be produced waits for the calls that fix
