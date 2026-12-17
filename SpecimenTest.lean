@@ -204,6 +204,8 @@ import SpecimenTest.AnonymousBinderTest
 import SpecimenTest.DerivationCachesTest
 -- `specimen.emitSound` without `emitBasalt` or `autoDeriveDeps` is an error
 import SpecimenTest.EmitSoundFlagsTest
+-- a finite type larger than `specimen.finiteTypeLimit` is unbounded for a total worker
+import SpecimenTest.FiniteTypeLimitTest
 
 -- The correctness development is built from `SpecimenTest.Proofs`: it imports Mathlib, whose
 -- root-level names (`Even`, `BinaryTree`, …) clash with this suite's.

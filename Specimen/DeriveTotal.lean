@@ -1408,27 +1408,44 @@ def modeBinders (key : SpecKey) (argNames : List Name) :
         binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent n) : $(← PrettyPrinter.delab ty))))
     return .ok (args, inputs, outputs, binders, recs, types, outLevel.normalize)
 
-/-- `isFiniteType`'s answers. They depend only on the type's declaration, so never go stale. -/
-initialize finiteTypeCache : IO.Ref (Std.HashMap Name Bool) ← IO.mkRef {}
+/-- `finiteTypeCard`'s answers. They depend only on the type's declaration, so never go stale. -/
+initialize finiteTypeCache : IO.Ref (Std.HashMap Name (Option Nat)) ← IO.mkRef {}
 
-/-- Whether the type `n` is finite: `Bool`, or a non-recursive inductive without parameters or
-    indices whose fields all have finite types. Drawing a value of such a type is a finite search. -/
-partial def isFiniteType (n : Name) (visiting : List Name := []) : MetaM Bool := do
-  if n == ``Bool then return true
+/-- The number of values of the type `n` if it is finite, saturating at 10^12, and `none` if it is not:
+    `Bool`, or a non-recursive inductive without parameters or indices whose fields all have finite
+    types. -/
+partial def finiteTypeCard (n : Name) (visiting : List Name := []) : MetaM (Option Nat) := do
+  let cap := 1000000000000
+  if n == ``Bool then return some 2
   if let some b := (← finiteTypeCache.get)[n]? then return b
-  if visiting.contains n then return false
+  if visiting.contains n then return none
   let r ← do
-    let some (.inductInfo ii) := (← getEnv).find? n | pure false
-    if ii.numParams != 0 || ii.numIndices != 0 || ii.isRec || !ii.levelParams.isEmpty then pure false else
-    ii.ctors.allM fun c => do
+    let some (.inductInfo ii) := (← getEnv).find? n | pure none
+    if ii.numParams != 0 || ii.numIndices != 0 || ii.isRec || !ii.levelParams.isEmpty then pure none else
+    let mut total := 0
+    for c in ii.ctors do
       let ci ← getConstInfoCtor c
-      forallTelescopeReducing ci.type fun xs _ => xs.allM fun x => do
-        let ty ← whnf (← inferType x)
-        match ty with
-        | .const m [] => isFiniteType m (n :: visiting)
-        | _ => pure false
+      let some k ← forallTelescopeReducing ci.type fun xs _ => do
+          let mut prod := 1
+          for x in xs do
+            match ← whnf (← inferType x) with
+            | .const m [] =>
+              let some k ← finiteTypeCard m (n :: visiting) | return none
+              prod := min (prod * k) cap
+            | _ => return none
+          return some prod
+        | return none
+      total := min (total + k) cap
+    pure (some total)
   finiteTypeCache.modify (·.insert n r)
   return r
+
+/-- Whether the type `n` is finite and small enough to enumerate: at most `specimen.finiteTypeLimit`
+    values. Drawing a value of such a type is a finite search; a total worker enumerates the values
+    eagerly and proves its completeness over them, so a type with many is better left unbounded. -/
+def isFiniteType (n : Name) (_visiting : List Name := []) : MetaM Bool := do
+  let some k ← finiteTypeCard n | return false
+  return k ≤ specimen.finiteTypeLimit.get (← getOptions)
 
 /-- An `AllValues` instance for the finite type `n` (`isFiniteType`), after those of its
     fields' types, unless it has one: each constructor applied to every value of its fields. -/
@@ -1522,7 +1539,7 @@ def collectMembers (comp : Array (SpecKey × Name × InductiveSchedule))
   return ms
 
 /-- The finite types the members draw values of, with their `AllValues` instances elaborated. -/
-def finiteTypes (ms : Array Member) : CommandElabM (List Name) := do
+def finiteTypes (ms : Array Member) (attrKind : AttributeKind := .global) : CommandElabM (List Name) := do
   let mut finite : List Name := []
   for m in ms do
     for r in m.rules do
@@ -1531,7 +1548,7 @@ def finiteTypes (ms : Array Member) : CommandElabM (List Name) := do
           if !finite.contains n && (← liftTermElabM (isFiniteType n)) then
             finite := n :: finite
             for c in ← liftTermElabM (allValuesCmds n) do
-              try elabCommand c catch e => logError e.toMessageData
+              try elabCommand (setInstanceVisibility c attrKind) catch e => logError e.toMessageData
   return finite
 
 /-- The members left once those with an unsupported step, and those that call them, are dropped. -/
@@ -1655,7 +1672,7 @@ def deriveTotals (comp : Array (SpecKey × Name × InductiveSchedule))
     set outer
     report m!"{blockNames ms}: no total workers ({why})"
   let prepared ← try
-      let ms ← dropUnsupported ms (← finiteTypes ms)
+      let ms ← dropUnsupported ms (← finiteTypes ms attrKind)
       if ms.isEmpty then pure none
       else pure (some (ms, ← sizeSummaries ms))
     catch e => fallBack e.toMessageData; return
@@ -1684,6 +1701,15 @@ def deriveTotals (comp : Array (SpecKey × Name × InductiveSchedule))
     why := why ++ (msgs.take 3).toArray
     set saved
     if msgs.any certIndependent then break
-  fallBack m!"Lean rejected every candidate: {("; ".intercalate why.toList).take 600}"
+  let reason := m!"Lean rejected every candidate: {("; ".intercalate why.toList).take 600}"
+  fallBack reason
+  -- Silent by default would turn total workers back into fuelled ones without a word, when the
+  -- emitted worker or its proof script is wrong. But most rejections are expected: the mode searches
+  -- an unbounded type, so there is no `TotalFor` or `Decidable` instance to find, or a termination
+  -- proof does not go through (`certIndependent`). Those stay under `specimen.reportTotal`; a first
+  -- error of any other kind (an unknown identifier, a type mismatch) is a bug and warns.
+  if let some first := why[0]? then
+    unless certIndependent first do
+      logWarning m!"specimen.emitTotal: {blockNames ms}: no total workers ({reason})"
 
 end Specimen.DeriveTotal
