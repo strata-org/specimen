@@ -121,7 +121,7 @@ unsafe def elabSpecimenTest : CommandElab := fun stx => do
       | some c => (extractSizeField c.raw "tests").getD 100
       | none => 100
     let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
-    (resetMemoProvenance : IO Unit)
+    (resetDerivationCaches : IO Unit)
 
     -- Elaborate the proposition and compute its schedule
     let scheduleStartTime ← IO.monoNanosNow

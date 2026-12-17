@@ -738,6 +738,20 @@ def resetMemoProvenance : IO Unit := do
   memoCycleLow.set {}
   memoCycleRoots.set {}
 
+/-- The folds `precomputeWeight` made so far, by their input (the weight term, names to unfold and
+binders, printed): the same constructor's weight recurs in every mode of its relation. Its key is the
+weight's syntax, not the definitions it unfolds, which the language server can change between
+elaborations of a command, so it is kept within one elaboration: `resetDerivationCaches`. -/
+initialize weightFoldCache : IO.Ref (Std.HashMap String (Lean.TSyntax `term × Bool)) ← IO.mkRef {}
+
+/-- What every derivation starts from: no provenance from another command's memo, and no weight folds
+made against definitions that may since have changed. Every elaborator that derives (`derive_mutual`
+with or without `autoDeriveDeps`, `derive_generator`, `derive_enumerator`, the `specimen` tactic)
+calls this first. -/
+def resetDerivationCaches : IO Unit := do
+  resetMemoProvenance
+  weightFoldCache.set {}
+
 /-- Record a read of `key`'s entry; `true` if it is provisional (in progress or cycle-dependent). -/
 def recordMemoRead (memo : Std.HashMap SpecKey MemoEntry) (key : SpecKey) : IO Bool := do
   match memo[key]? with

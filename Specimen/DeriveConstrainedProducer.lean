@@ -701,10 +701,6 @@ def getProducerScheduleForInductiveConstructor
   getScheduleForInductiveRelationConstructor inductiveName ctorName inputNames deriveSort (some outputNamesTypesIndices) unknowns localCtx recFnName depMemo memoRef deriveDep
 
 
-/-- The folds `precomputeWeight` made so far, by their input (the weight term, names to unfold and
-binders, printed): the same constructor's weight recurs in every mode of its relation. -/
-initialize weightFoldCache : IO.Ref (Std.HashMap String (TSyntax `term × Bool)) ← IO.mkRef {}
-
 /-- When `specimen.precomputeWeights` is set, partially evaluate a constructor weight
     expression under the runtime `size` binder. `finalWeight` is a term mentioning the
     runtime size variable `sizePrimeName` and, otherwise, only literals baked in at
@@ -2170,6 +2166,7 @@ syntax (name := generator_deriver) "derive_generator" term : command
     using generator schedules from Testing Theorems & the unification algorithm from Generating Good Generators -/
 @[command_elab generator_deriver]
 def elabDeriveGenerator : CommandElab := fun stx => do
+  (resetDerivationCaches : IO Unit)
   match stx with
   | `(derive_generator $descr:term) => do
     -- Derive an instance of the `ArbitrarySuchThat` typeclass
@@ -2196,6 +2193,7 @@ syntax (name := generator_multi_deriver) "derive_generator_multi" term : command
     hypothesis to produce maximally many outputs at once (requires multi-output instances). -/
 @[command_elab generator_multi_deriver]
 def elabDeriveGeneratorMulti : CommandElab := fun stx => do
+  (resetDerivationCaches : IO Unit)
   match stx with
   | `(derive_generator_multi $descr:term) => do
     withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
@@ -2213,7 +2211,8 @@ syntax (name := enumerator_deriver) "derive_enumerator" term : command
 /-- Elaborator for `derive_enumerator`. The command is the single-relation command `derive_mutual` superseded, and is not ported to
     Basalt: it emits a lazy-list enumerator with `specimen.emitBasalt` set or not. -/
 @[command_elab enumerator_deriver]
-def elabDeriveScheduledEnumerator : CommandElab := fun stx =>
+def elabDeriveScheduledEnumerator : CommandElab := fun stx => do
+  (resetDerivationCaches : IO Unit)
   withScope (fun sc => { sc with opts := sc.opts.setBool `specimen.emitBasalt false }) do
   match stx with
   | `(derive_enumerator $descr:term) => do
@@ -2440,6 +2439,10 @@ def compileSpecComponents (components : List (List SpecKey))
                 pure (some (defStr, instStr))
               else pure none
             return (r, (← get).messages, dt, pp)
+          -- `wrapAsync` gives the task its own name generators but copies the next macro scope, so two
+          -- tasks started from the same one would mint the same hygienic names: the next task starts a
+          -- range later.
+          liftCoreM <| modify fun st => { st with nextMacroScope := st.nextMacroScope + 1000000 }
           started := started.push (key, some (← (act ()).asTask))
         | _ => started := started.push (key, none)
       pending := pending.push (compMeta, started)
@@ -2571,6 +2574,7 @@ def emitSpecComponents
 
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do
+  (resetDerivationCaches : IO Unit)
   let attrKind ← liftMacroM (Lean.Elab.toAttributeKind stx[0])
   let specEntries := stx[2].getSepArgs
   withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
@@ -2619,10 +2623,6 @@ def elabDeriveMutual : CommandElab := fun stx => do
       let autoDerive := Lean.Option.get (← getOptions) specimen.autoDeriveDeps
       if autoDerive then
         let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
-        (resetMemoProvenance : IO Unit)
-        -- Its key is the weight's syntax, not the definitions it unfolds, which the language server
-        -- can change between elaborations of a command: kept within a command only.
-        (weightFoldCache.set {} : IO Unit)
         let tStart ← IO.monoMsNow
         -- Recursively derive schedules for all user specs (populates memo with all deps)
         for (indName, outIdxs, _, ds) in specMeta do
