@@ -79,4 +79,37 @@ inductive PolyPair {α : Type} : α × α → Prop where
 #guard_msgs(info, warning, whitespace := lax) in
 derive_mutual (fun (α : Type) => ∃ p, @PolyPair α p)
 
+/-! ## The hand-written instance is the one used -/
+
+/-- info: [(BasaltDependencyLookupTest.Op.o0, BasaltDependencyLookupTest.Op.o0)] -/
+#guard_msgs in
+#eval show IO _ from do
+  let xs ← Gen.sampleWithSeed 40 (fun _ => ArbitrarySizedSuchThat.arbitrarySizedST (fun p => SamePair p) 6) 6 5
+  return (xs.toList.filterMap id).eraseDups
+
+/-! ## A root is not a bypass
+
+    `Big` has only Plausible instances, and here it is the root: deriving it is what was asked for, so
+    nothing is said. As a dependency, below, it is a bypass for the generator and the enumerator both. -/
+
+inductive Big : Op → Prop where
+  | mk : Big .o1
+
+instance : ArbitrarySizedSuchThat Op (fun a => Big a) where
+  arbitrarySizedST _ := pure .o1
+instance : EnumSizedSuchThat Op (fun a => Big a) where
+  enumSizedST _ := pure .o1
+
+#guard_msgs(warning, drop info) in
+derive_mutual (∃ a, Big a)
+
+inductive UsesBig : Op → Prop where
+  | mk : Big a → UsesBig a
+
+/-- warning: BasaltDependencyLookupTest.Big has an `EnumSizedSuchThat` instance but no `EnumFor`
+instance, which code derived under `specimen.emitBasalt` calls. Deriving one instead; to keep the
+hand-written enumerator, give it a `EnumFor` counterpart. -/
+#guard_msgs(warning, drop info, whitespace := lax) in
+derive_mutual enumerator (∃ a, UsesBig a)
+
 end BasaltDependencyLookupTest
