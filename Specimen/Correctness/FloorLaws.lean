@@ -242,6 +242,30 @@ def guardProof? (c : Expr) : TacticM (Option Term) := do
   -- a guard decided by a hand-written checker's test (`(c.any …) = false`): by its law
   for prop in [c, mkNot c] do
     if let some pf ← byCheckLawProof prop then return some (← Term.exprToSyntax pf)
+  -- a guard a derived checker accepted (`decOpt P n = .ok true`, the branch's hypothesis): by the
+  -- checker's soundness, its instance read as the worker it runs
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    unless t.isAppOfArity ``Eq 3 do continue
+    let lhs := t.getArg! 1
+    unless lhs.isAppOf ``DecOpt.decOpt && lhs.getAppNumArgs ≥ 3 do continue
+    let s ← saveState
+    unless ← isDefEq (lhs.getArg! 0) c do s.restore; continue
+    let w ← whnfR lhs
+    let some wN := w.getAppFn.constName? | s.restore; continue
+    let law := wN ++ `checkSound
+    unless (← getEnv).contains law do s.restore; continue
+    let lc ← mkConstWithFreshMVarLevels law
+    let (xs, _, body) ← forallMetaTelescopeReducing (← inferType lc)
+    if xs.isEmpty then s.restore; continue
+    let hyp := xs.back!
+    if ← isDefEq (← inferType hyp) (← mkEq w (t.getArg! 2)) then
+      hyp.mvarId!.assign d.toExpr
+      if ← isDefEq body c then
+        let pf ← instantiateMVars (mkAppN lc xs)
+        unless pf.hasMVar do return some (← Term.exprToSyntax pf)
+    s.restore
   return none
 
 /-- A leaf of a floor's lower bound, `W.floor ins ≤ n`: some rule that applies costs at most `n`, given
