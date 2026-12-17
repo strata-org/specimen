@@ -3386,9 +3386,12 @@ elab_rules : command
     for (w, _) in Specimen.derivedWorkers (← getEnv) do
       for suffix in [`sound, `checkSound, `searchSound, `searchFinds] do
         if (← getEnv).contains (w ++ suffix) then soundNames := soundNames.push (w ++ suffix)
+    -- The steps imported replays ran: a step recorded twice (a search run again once the soundness it
+    -- reads is proved) runs both times here.
+    let done := specimenSoundReplayedExt.getState (← getEnv)
     for c in calls do
       let key := soundCallKey c
-      if (specimenSoundReplayedExt.getState (← getEnv)).contains key then continue
+      if done.contains key then continue
       runSoundCall c soundNames
       modifyEnv (specimenSoundReplayedExt.addEntry · key)
       for n in soundCallNames c (← getEnv) do
