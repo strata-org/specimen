@@ -343,9 +343,15 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
     let e := lamBody e
     let e := if e.isAppOfArity ``Exists 2 then lamBody (e.getArg! 1) else e
     let e := lamBody e
+    -- `∃ a, R x a ∧ …`: the relation is the first conjunct's
+    let e := if e.isAppOfArity ``And 2 then e.getArg! 0 else e
     e.getAppFn.constName?
+  -- A search is by the predicate it is asked to find a witness of: only a fact about that relation
+  -- can read it (tried against every fact, the unifications unfold the instances each time).
   let instRel : Option Name :=
     if lhs.isAppOf ``DecOpt.decOpt then (lhs.getAppArgs[0]?).bind relOf
+    else if lhs.isAppOf (Name.mkStr3 "Specimen" "CheckerSearch" "search") then
+      (lhs.getAppArgs.find? (·.isLambda)).bind relOf
     else none
   -- A fact is about a call of a worker or an instance: a hypothesis whose head is a `match`, or no
   -- constant at all, is reduced or split below, not matched (unifying it against every fact unfolds
