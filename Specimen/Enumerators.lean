@@ -177,17 +177,70 @@ instance [Enum α] : EnumSized (List α) where
     let x ← enumNatRange 0 n
     EnumeratorCombinators.vectorOf x Enum.enum
 
-/-- Enumerates all printable ASCII characters (codepoint 32 - 95) -/
-def enumPrintableASCII (size : Nat) : LazyList Char :=
-  lazySeq (fun c => Char.ofNat (c.toNat + 1)) (Char.ofNat 32) (min size 95)
+/-- The `i`-th `Char` in a fixed order of all of them: printable ASCII first (so a small size lists what
+generators draw most), then the control characters, then the rest by code point, skipping the surrogates.
+Every `Char` has an index (`charAt_surjective`), so an enumeration of the first `n` indices is complete in
+the limit, and finite at every size. -/
+def charAt (i : Nat) : Char :=
+  if i < 95 then Char.ofNat (32 + i)
+  else if i < 127 then Char.ofNat (i - 95)
+  else if i < 0xD800 then Char.ofNat i
+  else Char.ofNat (i + 2048)
 
-/-- `Enum` instance for ASCII-printable `Char`s -/
+theorem charAt_lt95 {i : Nat} (h : i < 95) : charAt i = Char.ofNat (32 + i) := by
+  simp [charAt, h]
+theorem charAt_lt127 {i : Nat} (h₁ : ¬ i < 95) (h₂ : i < 127) : charAt i = Char.ofNat (i - 95) := by
+  simp [charAt, h₁, h₂]
+theorem charAt_ltD800 {i : Nat} (h₁ : ¬ i < 127) (h₂ : i < 0xD800) : charAt i = Char.ofNat i := by
+  have : ¬ i < 95 := by omega
+  simp [charAt, this, h₁, h₂]
+theorem charAt_ge {i : Nat} (h₁ : ¬ i < 0xD800) : charAt i = Char.ofNat (i + 2048) := by
+  have : ¬ i < 95 := by omega
+  have : ¬ i < 127 := by omega
+  simp [charAt, *]
+
+/-- Every `Char` is `charAt i` for some `i`. -/
+theorem charAt_surjective (c : Char) : ∃ i, charAt i = c := by
+  have hv : Nat.isValidChar c.toNat := c.valid
+  unfold Nat.isValidChar at hv
+  have key : ∀ n, n = c.toNat → ∃ i, charAt i = Char.ofNat n := by
+    intro n hn
+    by_cases h1 : n < 32
+    · exact ⟨n + 95, by rw [charAt_lt127 (by omega) (by omega)]; congr 1⟩
+    · by_cases h2 : n ≤ 126
+      · exact ⟨n - 32, by rw [charAt_lt95 (by omega)]; congr 1; omega⟩
+      · by_cases h3 : n < 0xD800
+        · exact ⟨n, charAt_ltD800 (by omega) h3⟩
+        · exact ⟨n - 2048, by rw [charAt_ge (by omega)]; congr 1; omega⟩
+  obtain ⟨i, hi⟩ := key c.toNat rfl
+  exact ⟨i, by rw [hi]; exact Char.ofNat_toNat c⟩
+
+/-- The first `size` characters of the order of `charAt`. -/
+def enumChars (size : Nat) : LazyList Char :=
+  if size = 0 then .lnil else charAt <$> lazyListNatRange 0 (size - 1)
+
+/-- The largest `a ≥ 1` with `a ^ l ≤ n` (1 if there is none). -/
+def rootFloor (l n : Nat) : Nat :=
+  go 1 n
+where
+  go (a : Nat) : Nat → Nat
+    | 0 => a
+    | fuel + 1 => if (a + 1) ^ l ≤ n then go (a + 1) fuel else a
+
+/-- Enumerates `Char`s: the first `size` of the order of `charAt`, which for a size up to 95 is the printable
+ASCII characters up to that size. -/
 instance : Enum Char where
-  enum := enumPrintableASCII
+  enum := enumChars
 
-/-- `Enum` instance for `String`s containing ASCII-printable characters -/
+/-- `Enum` instance for `String`: at size `n`, the strings of each length `l ≤ log₂ n` over the first
+`a` characters, where `a` is the largest with `a ^ l ≤ n`. At most `(log₂ n + 1) * n` strings, and every
+string is listed at some size: one of length `l` over characters of index `< a` is listed once
+`n ≥ a ^ l` and `n ≥ 2 ^ l`. Strings were enumerated up to length `n` over every character before,
+`n ^ n` of them. -/
 instance : Enum String where
-  enum := String.ofList <$> (Enum.enum : Enumerator (List Char))
+  enum n := do
+    let l ← enumNatRange 0 (Nat.log2 n) n
+    String.ofList <$> EnumeratorCombinators.vectorOf l (fun _ => enumChars (rootFloor l n)) n
 
 /-- `Enum` instance for `Fin n` where `n > 0`
   (enumerates all `Nat`s from 0 to `n - 1` inclusive) -/
