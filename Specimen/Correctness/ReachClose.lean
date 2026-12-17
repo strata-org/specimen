@@ -688,8 +688,25 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
       Lean.Elab.Tactic.run g' (evalTactic (← `(tactic| try simp only [
         Specimen.Correctness.andOptList_ok_true, List.mem_cons, List.mem_nil_iff, or_false,
         forall_eq_or_imp, forall_eq, and_true, imp_false, not_false_eq_true])))
+    -- A search's witness of a product type, as pairs of choices: a premise about its components
+    -- (`⟨x.1, x.2.1⟩ ↦ᵘⁱᵈ x.2.2 ∈ acts`) then unifies with the case's hypothesis component-wise.
+    let splitPairs (gs : List MVarId) : MetaM Unit := do
+      let rec splitPair (w : MVarId) : MetaM Unit := do
+        if ← w.isAssigned then return
+        let ty ← whnfR (← w.getType)
+        if ty.isAppOfArity ``Prod 2 then
+          let a ← mkFreshExprMVar ty.appFn!.appArg!
+          let b ← mkFreshExprMVar ty.appArg!
+          w.assign (← mkAppM ``Prod.mk #[a, b])
+          splitPair a.mvarId!; splitPair b.mvarId!
+      for g' in gs do
+        for m in ((← instantiateMVars (← g'.getType)).collectMVars {}).result do
+          unless ← isProp (← m.getType) do splitPair m
     if head == ``Specimen.CheckerSearch.search then
-      cands := cands.push (do splitConj (← applyC ``CheckerSearchComplete.ok))
+      cands := cands.push (do
+        let gs ← applyC ``CheckerSearchComplete.ok
+        splitPairs gs
+        splitConj gs)
     -- a search over the unconstrained values of a type: a value, chosen by the rest of the check
     if head == ``Specimen.CheckerSearchAll.search && specimen.reachExtended.get (← getOptions) then
       cands := cands.push (do splitConj (← applyC ``checkerSearchAll_ok))
