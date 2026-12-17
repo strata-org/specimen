@@ -46,10 +46,7 @@ def getTheoremSchedule (theoremType : Expr)
     let bindersWithTypes ← binders.mapM fun fvar => do
       let localDecl := (← getLCtx).get! fvar.fvarId!
       let userName := localDecl.userName
-      -- a hygienic binder is a hypothesis only if its type is a proposition: an anonymous parameter
-      -- (`∀ (_ : Nat), …`) is a variable, as in `getScheduleForInductiveRelationConstructor`
-      if not userName.hasMacroScopes || localDecl.binderInfo == .instImplicit
-          || !(← Meta.isProp localDecl.type) then
+      if !(← isPremiseBinder localDecl) then
         return (some userName, localDecl.type)
       else
         return (none, localDecl.type)

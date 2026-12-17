@@ -193,6 +193,8 @@ import SpecimenTest.BasaltEnumeratorTest
 import SpecimenTest.BasaltNotImportedTest
 -- Constraint propagation for polymorphic dependencies (issue #38)
 import SpecimenTest.PolymorphicDepConstraints
+-- an anonymous parameter is a variable, in the deriver, the `specimen` tactic and the interpreter
+import SpecimenTest.AnonymousBinderTest
 
 -- Soundness and completeness proofs for derived producers (Computing Correctly with Inductive Relations)
 import Specimen.Correctness

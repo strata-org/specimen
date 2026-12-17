@@ -402,3 +402,14 @@ def splitThreeLists (abcs : List (α × β × γ)) : List α × List β × List 
   | (a,b,c) :: xs =>
     let (as, bs, cs) := splitThreeLists xs
     (a::as, b::bs, c::cs)
+
+/-- Whether a constructor's (or a theorem's) binder is a premise, to be checked or produced, and not a
+variable. An unnamed premise (`a = b → …`) elaborates to a binder with a hygienic name and a proposition
+for its type, so that is what makes one. A binder with a name the user wrote stays a variable even when
+its type is a proposition: it may be used later, as in `(h : n < m) → R (Fin.mk n h)`, where the proof
+has to be a value the rest of the constructor can refer to. An anonymous parameter (`(_ : List α)`) has
+a hygienic name too, but its type is not a proposition, so it is a variable. Instance binders are
+variables. -/
+def isPremiseBinder (decl : LocalDecl) : MetaM Bool := do
+  if !decl.userName.hasMacroScopes || decl.binderInfo == .instImplicit then return false
+  Meta.isProp decl.type

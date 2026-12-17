@@ -220,8 +220,7 @@ def extractCtorSpec (argTypes : List HypothesisExpr) (ctorName : Name) : MetaM C
     let mut hyps : List HypothesisExpr := []
     for b in binders do
       let decl ← b.fvarId!.getDecl
-      -- a hygienic binder is a premise only if its type is a proposition (`(_ : List α)` is a variable)
-      if !decl.userName.hasMacroScopes || decl.binderInfo == .instImplicit || !(← Meta.isProp decl.type) then
+      if !(← isPremiseBinder decl) then
         let ty := decl.type
         -- A **dictionary** binder carries no runtime value, exactly like a `Sort` binder, so it is
         -- recorded the same way. `MapNotContainsKey {α β} [DecidableEq α]` is the case that bites: left
