@@ -2584,6 +2584,10 @@ def emitSpecComponents
     (compiledComponents : Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command)))
     (attrKind : AttributeKind) (roots : List (Name × List Nat × DeriveSort) := []) : CommandElabM Unit := do
   let basalt := Lean.Option.get (← getOptions) specimen.emitBasalt
+  -- The laws are about the Basalt reading of the code: without it there is nothing to prove them of.
+  if Lean.Option.get (← getOptions) specimen.emitSound && !basalt then
+    throwError "specimen.emitSound has no effect without specimen.emitBasalt: the laws are about the \
+      Basalt reading of the derived code. Set specimen.emitBasalt, or turn specimen.emitSound off."
   let deferSound := Lean.Option.get (← getOptions) specimen.deferSound
   let dispatch (c : SoundCall) (names : Array Name) : CommandElabM Unit :=
     if deferSound then modifyEnv (specimenSoundCallsExt.addEntry · c) else runSoundCall c names
@@ -3494,7 +3498,11 @@ def elabDeriveMutual : CommandElab := fun stx => do
         if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
           logInfo m!"⏱ derive_mutual phases (ms): search {tSearch - tStart}, scc {tSCC - tSearch}, constraints+checks {tPreCodegen - tSCC}, codegen+pp {tCodegen - tPreCodegen}, widget+text {tWidget - tCodegen}, emit/elab {tEmit - tWidget}  |  total {tEmit - tStart}"
       else
-        -- Fallback: no auto-derive, use old per-entry compilation
+        -- Fallback: no auto-derive, use old per-entry compilation. It emits no laws, so a law asked for
+        -- would go unproved without a word.
+        if Lean.Option.get (← getOptions) specimen.emitSound then
+          throwError "specimen.emitSound has no effect without specimen.autoDeriveDeps: the derivation \
+            without it emits no laws. Set specimen.autoDeriveDeps, or turn specimen.emitSound off."
         let siblings := specMeta.toList
         let mut defCmds : Array (TSyntax `command) := #[]
         let mut instCmds : Array (TSyntax `command) := #[]
