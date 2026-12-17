@@ -390,6 +390,16 @@ elab "floor_close" : tactic => withMainContext do
         unless lctx.contains x do return
         if (← r.get).contains x then return
         if ← isEnumType (← inferType d) then r.modify (·.push x)
+      -- and the variables a `match` of the floor's rules is on (a `Qualified` the rules' patterns
+      -- take apart): each constructor's case reduces its matches
+      Meta.forEachExpr (← instantiateMVars (← g.getType)) fun d => do
+        let some m ← Meta.matchMatcherApp? d | return
+        for dis in m.discrs do
+          let .fvar x := dis | continue
+          unless lctx.contains x do continue
+          if (← r.get).contains x then continue
+          if let some (.inductInfo iv) := (← whnfR (← inferType dis)).getAppFn.constName?.bind ((← getEnv).find? ·) then
+            if iv.numIndices == 0 then r.modify (·.push x)
       r.get
     if enums.isEmpty then throw ex
     for g in ← casesEach g enums do
