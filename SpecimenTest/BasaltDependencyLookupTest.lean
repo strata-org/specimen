@@ -58,4 +58,25 @@ inductive SamePair : Op × Op → Prop where
 #guard_msgs(warning, drop info) in
 derive_mutual (∃ p, SamePair p)
 
+/-! ## A type parameter is bound as `Basalt.ArbitrarySized`
+
+    A derived producer binds each of its type parameters with `Basalt.ArbitrarySized`. A hand-written
+    producer that needs the stronger `Basalt.Arbitrary` of that parameter therefore cannot serve the call, and
+    the dependency is derived instead. -/
+
+inductive PolyDiffer {α : Type} : α → α → Prop where
+  | mk : PolyDiffer a b
+
+instance {α : Type} [Basalt.Arbitrary α] : BacktrackGenFor (α × α) (fun (a, b) => PolyDiffer a b) where
+  gen _ _ := do let a ← Basalt.Arbitrary.arbitrary; pure (a, a)
+
+inductive PolyPair {α : Type} : α × α → Prop where
+  | mk : PolyDiffer a b → PolyPair (a, b)
+
+-- Both relations are derived (`2 specs`): the hand-written producer is not used, and nothing fails to
+-- synthesize at the call.
+/-- info: derive_mutual: 2 specs in 2 components -/
+#guard_msgs(info, warning, whitespace := lax) in
+derive_mutual (fun (α : Type) => ∃ p, @PolyPair α p)
+
 end BasaltDependencyLookupTest
