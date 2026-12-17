@@ -218,7 +218,8 @@ register_option specimen.admitFailedParts : Bool := {
   defValue := false
   descr := "a completeness part whose proof fails (or runs out of heartbeats) is admitted with `sorry` \
     and a warning rather than an error, so that the file still compiles (`lean -o` writes no `.olean` \
-    for a file with errors); the theorems that use it then depend on `sorryAx`, as they would anyway"
+    for a file with errors); the theorems that use it then depend on `sorryAx`, as they would anyway, and \
+    later derivations assume the admitted instance: run `#specimen_audit` whenever this is on"
 }
 
 register_option specimen.deferSound : Bool := {

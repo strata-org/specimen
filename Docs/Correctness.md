@@ -131,7 +131,7 @@ proof is never wrong, only missing.
 | `w.sound` | generator, enumerator | every value produced satisfies the relation |
 | `w.checkSound` | checker | `.ok true` only when the relation holds |
 | `w.searchSound`, `w.searchFinds` | enumerator's search, used by a checker | a value found satisfies the relation |
-| `w.complete` | each | a value (or input) in the relation is produced (accepted) at some fuel and size |
+| `w.complete` | each | `∃ n m, ∀ fuel iS sz, n ≤ sz → sz < fuel → m ≤ iS →` a value (or input) in the relation is produced (accepted): at every large enough size and leaf size, with fuel above the size |
 | `w.instComplete` | its instance | `BacktrackGenForComplete` / `EnumForComplete` / `DecOptComplete` |
 | `w.searchHits` | enumerator's search | a value in the relation is found |
 
@@ -166,8 +166,13 @@ in a build says so:
 - `#specimen_prove_stmts c`, `#specimen_prove_slice c i of n`, `#specimen_prove_finish c`: a large
   component's parts stated once, proved in `n` slices, and assembled.
 - `#specimen_audit "suffix"`: counts each law over the workers whose names end in `suffix`, fails if
-  a worker lacks a law its sort's proved laws include (`laws missing`), and fails if a law depends on
-  an axiom other than `propext`, `Classical.choice` and `Quot.sound`.
+  a worker lacks a law (`laws missing`), and fails if a law depends on an axiom other than `propext`,
+  `Classical.choice` and `Quot.sound`. The laws it requires are those the derivation asked for, and
+  besides every worker's soundness and every generator's completeness (an enumerator's or a checker's
+  only when another of its sort has it): it is for derivations that ask for every law, and workers
+  derived with `specimen.emitSound` alone report their generators' `complete` as missing. Run it
+  whenever `specimen.admitFailedParts` is on: an admitted part is a `sorry` that later derivations
+  then assume.
 
 **Options.** `specimen.parallelProofs` proves a block's workers as parallel theorems.
 `specimen.reachExtended` lets `reach_close`, the completeness search, use premises in context more
@@ -190,9 +195,10 @@ constructor depth `d` genuinely needs `size ≈ 2^d`. Completeness statements th
 pair `(φ, σ)` — fuel and size — plus, where the emitted code delegates at `initSize`, bounds like
 `leafBound` (de Bruijn indices the `lookup` producer must reach, and literals the unconstrained `Nat`
 draw reaches only up to its size) and `tyNeed` (depth of the types the `TApp` branch draws
-unconstrained). The emitted `BacktrackGenFor` instance hard-wires the delegated
-fuel to `10000`, which is a real (if remote) incompleteness ceiling, and it is visible in the
-side conditions.
+unconstrained). Without `specimen.emitComplete`, the emitted `BacktrackGenFor` instance hard-wires the
+delegated fuel to `10000`, which is a real (if remote) incompleteness ceiling, and it is visible in the
+side conditions. With it, the instance runs its worker at fuel `size + 1`, which is what makes
+`sz < fuel` hold at every size, and there is no such ceiling.
 
 ## Axioms
 
