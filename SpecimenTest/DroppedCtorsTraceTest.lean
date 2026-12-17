@@ -14,5 +14,5 @@ inductive AllBelow : Nat → Prop where
 
 set_option trace.specimen.droppedCtors true in
 /-- trace: [specimen.droppedCtors] dropped AllBelow.step from AllBelow[] as Schedules.DeriveSort.Checker -/
-#guard_msgs (trace, drop info, drop warning, substring := true) in
+#guard_msgs (trace, drop info, substring := true) in
 derive_mutual checker (fun n => AllBelow n)

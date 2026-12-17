@@ -14,8 +14,8 @@ derive_mutual enumerator
 
 
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_enumerator (fun l' => ∃ (l : List Nat), Permutation l l')
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_enumerator (fun l' => ∃ (l : List Nat), Permutation l' l)
