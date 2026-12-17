@@ -624,6 +624,17 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
         | some (_, l, Expr.bvar 0) => unless l.hasLooseBVars do cands := cands.push (applyC ``reach_enum_eqLeft)
         | _ => pure ()
       | _ => pure ()
+    -- An instance's completeness law asks for its predicate at the value produced: where a hypothesis
+    -- of the case is that predicate, it fixes the value now (a witness still to choose, which a later
+    -- producer's program mentions and waits for).
+    let assumePreds (gs : List MVarId) : TacticM (List MVarId) := gs.filterM fun g' => do
+      if ← g'.isAssigned then return false
+      let ty ← instantiateMVars (← g'.getType)
+      unless ← isProp ty do return true
+      if ty.isAppOf ``LE.le || ty.isAppOf ``LT.lt then return true
+      let s ← saveState
+      try g'.assumption; return false
+      catch _ => s.restore; return true
     if head == ``BacktrackGenFor.gen then
       let dbg := (← (IO.getEnv "SPECIMEN_REACH_DEBUG" : IO _)).isSome
       -- an equation's producer, only for a predicate that is one: unifying another predicate with
@@ -650,6 +661,8 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
       cands := cands.push (applyC ``ArbitrarySizedComplete.produces)
     -- another enumerator's, at its instance (`specimen.completeAllSorts`)
     if head == ``EnumFor.enum then
+      -- first with the predicate fixed by a hypothesis, then left to the search
+      cands := cands.push (do assumePreds (← applyC ``EnumForComplete.produces))
       cands := cands.push (applyC ``EnumForComplete.produces)
     -- the facts' and hypotheses' conclusions, computed once for the whole search
     for h in facts do
