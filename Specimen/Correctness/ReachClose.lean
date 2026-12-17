@@ -684,7 +684,8 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
     let splitConj (gs : List MVarId) : TacticM (List MVarId) := gs.flatMapM fun g' => do
       let ty ← instantiateMVars (← g'.getType)
       unless (ty.find? (·.isAppOf ``DecOpt.andOptList)).isSome do return [g']
-      Lean.Elab.Tactic.run g' (evalTactic (← `(tactic| simp only [
+      -- (`try`: a conjunction under a binder, inside a nested search, is not one `simp` rewrites)
+      Lean.Elab.Tactic.run g' (evalTactic (← `(tactic| try simp only [
         Specimen.Correctness.andOptList_ok_true, List.mem_cons, List.mem_nil_iff, or_false,
         forall_eq_or_imp, forall_eq, and_true, imp_false, not_false_eq_true])))
     if head == ``Specimen.CheckerSearch.search then
