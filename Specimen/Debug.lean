@@ -562,6 +562,7 @@ def timeIn [Monad m] [MonadLiftT IO m] [MonadFinally m] (label : String) (x : m 
   try x
   finally
     let dt := (← (IO.monoNanosNow : IO Nat)) - t0
+    if dt > 1000000000 then timerLog s!"    {label} took {dt / 1000000} ms"
     (tacticTimes.modify fun a =>
       match a.findIdx? (·.1 == label) with
       | some i => a.modify i fun (k, v, c) => (k, v + dt, c + 1)

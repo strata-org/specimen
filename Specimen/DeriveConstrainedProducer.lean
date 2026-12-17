@@ -3411,8 +3411,10 @@ elab_rules : command
     let mut k := 0
     for c in floors do
       if k % n.getNat == i.getNat && !done.contains (soundCallKey c) then
+        let t0 ← IO.monoMsNow
         runSoundCall c #[]
         modifyEnv (specimenSoundReplayedExt.addEntry · (soundCallKey c))
+        timerLog s!"floors {k}: {(← IO.monoMsNow) - t0} ms"
       k := k + 1
 
 /-- Emit compiled SCC components: each multi-def component as a single `mutual … end`
