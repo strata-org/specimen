@@ -3,7 +3,10 @@ import SpecimenTest.Correctness.Suite.Prelude
 /-! # A checker answers `false` only for a refutation, never for a search that came up empty
 
 Under `specimen.emitBasalt`. A checker derived without it still reads an exhausted bounded enumeration
-of an unconstrained premise as `false`. -/
+of an unconstrained premise as `false`.
+
+The guarantee is relative to the `DecOpt` instances a checker calls: a derived checker trusts the `ok false`
+of each one, hand-written or derived in a module built with the flag off. -/
 
 open Basalt Specimen.Correctness
 
@@ -46,5 +49,16 @@ derive_mutual checker (fun m => HalfOf m)
 
 #guard verdict (DecOpt.decOpt (HalfOf 3) 0) == "false"
 #guard verdict (DecOpt.decOpt (HalfOf 3) 50) == "false"
+
+/-! A negated premise over a relation whose witness is found by search. `IsSquare` can answer `true` but
+never `false`, so its negation can answer `false` but never `true`: the negation of an inconclusive answer
+is inconclusive. -/
+inductive NotSquare : Nat → Prop where
+  | mk : ∀ m, ¬ IsSquare m → NotSquare m
+
+derive_mutual checker (fun m => NotSquare m)
+
+#guard verdict (DecOpt.decOpt (NotSquare 1764) 50) == "false"
+#guard verdict (DecOpt.decOpt (NotSquare 1763) 50) == "inconclusive"
 
 end CheckerRefuteTest
