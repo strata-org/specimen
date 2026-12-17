@@ -112,4 +112,24 @@ hand-written enumerator, give it a `EnumFor` counterpart. -/
 #guard_msgs(warning, drop info, whitespace := lax) in
 derive_mutual enumerator (∃ a, UsesBig a)
 
+/-! ## An enumerator over a tuple of outputs
+
+    The lookup builds the tuple's type with its universes inferred, so a hand-written
+    `EnumSizedSuchThat (Op × Op) …` is found, and bypassed, like the single-output one. -/
+
+inductive Differ2 : Op → Op → Prop where
+  | mk : a ≠ b → Differ2 a b
+
+instance : EnumSizedSuchThat (Op × Op) (fun (a, b) => Differ2 a b) where
+  enumSizedST _ := pure (.o1, .o2)
+
+inductive Pair2 : Op × Op → Prop where
+  | mk : Differ2 a b → Pair2 (a, b)
+
+/-- warning: BasaltDependencyLookupTest.Differ2 has an `EnumSizedSuchThat` instance but no `EnumFor`
+instance, which code derived under `specimen.emitBasalt` calls. Deriving one instead; to keep the
+hand-written enumerator, give it a `EnumFor` counterpart. -/
+#guard_msgs(warning, drop info, whitespace := lax) in
+derive_mutual enumerator (∃ p, Pair2 p)
+
 end BasaltDependencyLookupTest

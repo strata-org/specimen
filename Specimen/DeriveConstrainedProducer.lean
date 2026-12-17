@@ -1608,16 +1608,12 @@ def instanceExistsFor (key : SpecKey) (plausible : Bool := false) : TermElabM Bo
             -- All fvars created — now build predicate and try synthesis
             let outputFVars := nonSortOutputIndices.filterMap (fun i => fvars[i]?)
             let outputTypes ← outputFVars.mapM (fun e => inferType e)
-            -- `BacktrackGenFor` takes `α : Type`, so under Basalt the tuple's universes are inferred from its
-            -- components: the fresh level metavariables used otherwise belong to an outer depth, cannot be
-            -- assigned here, and the application would fail as if no instance existed.
+            -- The tuple's universes are inferred from its components: the fresh level metavariables used
+            -- otherwise belong to an outer depth, cannot be assigned here, and the application would
+            -- fail as if no instance existed (`BacktrackGenFor` takes `α : Type`, and so does a
+            -- hand-written `EnumSizedSuchThat` over a tuple of outputs).
             let outType ← tupleOfListM (throwError "empty")
-              (fun t' rest => do
-                if basalt then mkAppM ``Prod #[t', rest]
-                else
-                  let u ← Meta.mkFreshLevelMVar
-                  let v ← Meta.mkFreshLevelMVar
-                  pure (Lean.mkApp2 (Lean.mkConst ``Prod [u, v]) t' rest)) outputTypes
+              (fun t' rest => mkAppM ``Prod #[t', rest]) outputTypes
             withLocalDecl `x .default outType fun xFvar => do
               let mut projections : Array Expr := #[]
               let mut currentExpr := xFvar
