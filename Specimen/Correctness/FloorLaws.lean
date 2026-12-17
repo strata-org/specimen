@@ -176,6 +176,9 @@ where
     let rest ← mkFreshExprMVar (← mkAppM ``LE.le #[cty.getArg! 3, tgt.getArg! 3])
     g.assign (← mkAppM ``Nat.le_trans #[pf, rest])
     replaceMainGoal [rest.mvarId!]
+    -- the certificate's floors may be at an input in another form than the hypotheses' (a callee's
+    -- floor at inputs matched apart and built back): one quantity, which `omega` would read as two
+    alignFloorAtoms
     evalTactic (← `(tactic| omega))
     return (← getUnsolvedGoals).isEmpty
 
