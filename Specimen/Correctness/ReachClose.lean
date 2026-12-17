@@ -665,7 +665,7 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
       cands := cands.push (applyC ``EnumForComplete.produces)
       -- a value still to choose: fixed by a hypothesis of the predicate, if the search cannot
       let produced := (← whnfR (← instantiateMVars (← g.getType))).appArg!
-      if (← instantiateMVars produced).isMVar then
+      if (← instantiateMVars produced).isMVar && (← IO.getEnv "SPECIMEN_NO_ASSUME_PRED").isNone then
         cands := cands.push (do assumePreds (← applyC ``EnumForComplete.produces))
     -- the facts' and hypotheses' conclusions, computed once for the whole search
     for h in facts do
