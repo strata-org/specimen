@@ -452,7 +452,7 @@ def getScheduleForInductiveRelationConstructor
       let localCtx ← getLCtx
       let localDecl := localCtx.get! fvar.fvarId!
       let userName := localDecl.userName
-      if not userName.hasMacroScopes || localDecl.binderInfo == .instImplicit then
+      if !(← isPremiseBinder localDecl) then
         return (some userName, localDecl.type)
       else
         return (none, localDecl.type))
