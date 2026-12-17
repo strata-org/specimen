@@ -142,7 +142,9 @@ initialize specimenFloorHook.set <| some fun gens => do
   catch e =>
     modify fun st => { st with messages := msgs }
     timerLog s!"    floor error: {(← e.toMessageData.toString).take 1500}"
-    logUnprovedLaw m!"specimen.deriveFloors: \
+    let msg : MessageData := m!"specimen.deriveFloors: \
     {", ".intercalate (gens.toList.map (toString ·.1))} floors not proved lower bounds: {e.toMessageData}"
+    -- floors are on by default: one the user did not ask for, which cannot be proved, is a warning
+    if ← deriveFloorsRequested then logUnprovedLaw msg else logWarning msg
 
 end Specimen.Correctness

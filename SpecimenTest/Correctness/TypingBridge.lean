@@ -7,6 +7,9 @@ import SpecimenTest.Correctness.StlcMeasures
 
 -- These proofs follow the fuelled generator's code.
 set_option specimen.emitTotal false
+-- the proofs below are about the generator without a size split
+set_option specimen.sizeSplit false
+set_option specimen.deriveFloors false
 
 /-!
 # The derived `typing` generator, as one generic interpreter
