@@ -3,6 +3,9 @@ import SpecimenTest.Correctness.Suite.Prelude
 set_option specimen.emitBasalt true
 set_option specimen.emitSound true
 set_option specimen.deferSound true
+set_option specimen.emitComplete true
+set_option specimen.deferComplete true
+set_option specimen.completeAllSorts true
 set_option specimen.sizeSplit true
 set_option specimen.deriveFloors true
 
