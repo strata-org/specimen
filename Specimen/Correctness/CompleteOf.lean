@@ -1172,7 +1172,11 @@ def withRecordedScope (r : SplitRecord) (x : CommandElabM α) : CommandElabM α 
   -- as `open` does: the opened namespaces' scoped declarations (a `scoped derive_mutual`'s instances)
   for o in r.openDecls do
     if let .simple ns _ := o then activateScoped ns
-  try withScope (fun sc => { sc with opts := r.opts, currNamespace := r.ns, openDecls := r.openDecls }) x
+  -- the recorded options, and `reach_close`'s trace where `SPECIMEN_TRACE_REACH` asks for it (the
+  -- recorded scope would otherwise drop a `set_option` of the file running the command)
+  let opts := if (← IO.getEnv "SPECIMEN_TRACE_REACH").isSome then r.opts.setBool `trace.specimen.reach true
+    else r.opts
+  try withScope (fun sc => { sc with opts := opts, currNamespace := r.ns, openDecls := r.openDecls }) x
   finally modify fun s => { s with maxRecDepth := d }
 
 /-- `#specimen_prove_sound`: the soundness steps the derivation recorded, then the check of every
