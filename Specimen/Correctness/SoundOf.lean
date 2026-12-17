@@ -296,11 +296,16 @@ fixes which program it is about. -/
 def producerClasses : List Name :=
   [``BacktrackGenFor, ``EnumFor, ``Specimen.CheckerSearch, ``Specimen.TotalFor]
 
+/-- Whether `c`, an instance or not, is a definition of a producer class: a helper an instance is defined
+by (`instance : EnumFor α p := helper n`) is one, so the walk below reaches the instances it calls. -/
+def isProducerDef (c : Name) : MetaM Bool := do
+  let some ci := (← getEnv).find? c | return false
+  forallTelescopeReducing ci.type fun _ b => return producerClasses.any (b.getAppFn.isConstOf ·)
+
 /-- Whether `c` is an instance of one of the `producerClasses`. -/
 def isProducerInstance (c : Name) : MetaM Bool := do
   unless ← isInstance c do return false
-  let some ci := (← getEnv).find? c | return false
-  forallTelescopeReducing ci.type fun _ b => return producerClasses.any (b.getAppFn.isConstOf ·)
+  isProducerDef c
 
 /-- The producer instances a fact names (`instEnumForEqPair`, `instEnumForOfTotal`, …). -/
 def factProducerInstances (fact : Name) : MetaM (Array Name) := do
@@ -324,7 +329,7 @@ def workersUsedConstants (ws : Array Name) : MetaM NameSet := do
     let some v := ci.value? (allowOpaque := true) | continue
     for d in v.getUsedConstants do
       out := out.insert d
-      if !seen.contains d && (ws.contains d || ws.contains d.getPrefix || (← isProducerInstance d)) then
+      if !seen.contains d && (ws.contains d || ws.contains d.getPrefix || (← isProducerDef d)) then
         todo := d :: todo
   return out
 
@@ -555,18 +560,29 @@ def proveSoundParallel (items : Array (Name × Name × Array Nat)) (facts : Arra
   return true
 
 initialize specimenSoundHook.set <| some fun gens sounds => do
-  let tagged ← liftTermElabM <| relevantTaggedFacts (gens.map (·.1))
-  let facts : Array Term := (sounds ++ tagged).map fun n => ⟨mkNode ``Lean.Parser.Term.explicit
-    #[mkAtom "@", mkIdent n]⟩
-  try
+  let relevant ← liftTermElabM <| relevantTaggedFacts (gens.map (·.1))
+  let all := (specimenSoundExt.getState (← getEnv)).toArray
+  let attempt (tagged : Array Name) : CommandElabM Unit := do
+    let facts : Array Term := (sounds ++ tagged).map fun n => ⟨mkNode ``Lean.Parser.Term.explicit
+      #[mkAtom "@", mkIdent n]⟩
     let items := gens.map fun (w, r, is) => (w, r, is.toArray)
     if Lean.Option.get (← getOptions) specimen.parallelProofs then
       if ← proveSoundParallel items facts then return
     liftTermElabM <| proveSound items facts
+  let saved ← get
+  try attempt relevant
   catch e =>
-    timerLog s!"    sound error: {(← e.toMessageData.toString).take 1500}"
-    logUnprovedLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved \
-      sound: {e.toMessageData}"
+    -- `relevantTaggedFacts` follows only workers and producer instances, so a helper definition between
+    -- two producer instances hides the inner one's facts: with the facts restricted a proof can fail
+    -- that would succeed, slowly, with all of them. Try those before calling the law unproved.
+    let failure := e
+    set saved
+    try
+      if relevant.size < all.size then attempt all else throw failure
+    catch e' =>
+      timerLog s!"    sound error: {(← e'.toMessageData.toString).take 1500}"
+      logUnprovedLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved \
+        sound: {e'.toMessageData}"
 
 syntax soundItem := ident " for " ident " outputs " "[" num,* "]"
 syntax "#specimen_sound " "[" soundItem,* "]" (" using " "[" term,* "]")? : command
