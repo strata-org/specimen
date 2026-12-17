@@ -14,6 +14,10 @@ bound by the rule's input patterns, or an input passed on): the floor is a recur
 in their size, and every other call counts `0`, which keeps it a lower bound. The worker's split then guarantees each call its floor.
 
 Refinements, tried first (the plain floor above is the fallback):
+* *Certified.* A rule with a recursive call on inputs that are not smaller is left out of the sum, and a
+  `floor_cert` certificate proves that the floor, at that rule's conclusion, is at most the rule's cost plus
+  the floors of its calls. This is tried before the refinements below, and a tighter floor results than
+  the plain one gives (which counts such a call as 0); if the certificate does not prove, the next candidate is used.
 * *Guards.* A rule's leading equation between what its inputs bind (a literal input index, which
   Specimen checks rather than matches: `h = 0`) restricts it as its patterns do, so a leaf rule no
   longer costs `0` at every input.
@@ -178,9 +182,15 @@ private def certCmd (floorId certId : Ident) (r : LeftOut) : TermElabM (TSyntax 
     let as ← args.toArray.mapM ceTerm
     rhs ← `($rhs + $floorId $as*)
   let vs := ((r.concl ++ r.calls.flatten).flatMap ctorExprVars).eraseDups.toArray.map mkIdent
-  `(command| set_option Elab.async false in
-    theorem $certId:ident : ∀ {$vs*}, $floorId $lhs* ≤ $rhs := by
-      intros; floor_cert $floorId:ident)
+  -- `∀ {}, …` does not parse: with no variables the statement is bare
+  if vs.isEmpty then
+    `(command| set_option Elab.async false in
+      theorem $certId:ident : $floorId $lhs* ≤ $rhs := by
+        intros; floor_cert $floorId:ident)
+  else
+    `(command| set_option Elab.async false in
+      theorem $certId:ident : ∀ {$vs*}, $floorId $lhs* ≤ $rhs := by
+        intros; floor_cert $floorId:ident)
 
 /-- The floor's definition, refined (`refined`: guards and relevance) or plain. With `certified`, a
     rule with a recursive call on inputs that are not smaller is left out, and a `floor_cert`
