@@ -60,6 +60,17 @@ open FT
 #guard specimen_gen_FT_HT_0__SpecimenTest_Correctness_Suite_Floors_Certified_FT.floor (.set (.set .int)) == 2
 #guard specimen_gen_FT_HT_0__SpecimenTest_Correctness_Suite_Floors_Certified_FT.floor (.set (.set (.set .int))) == 3
 #guard specimen_gen_FT_HT_0__SpecimenTest_Correctness_Suite_Floors_Certified_FT.floor (.pair (.pair .int .int) (.set (.set .int))) == 4
+-- and a draw bears it out: no draw succeeds one size below the floor, some succeed at it
+open Plausible in
+/-- info: [(2, 0, true), (3, 0, true), (4, 0, true)] -/
+#guard_msgs in
+#eval show IO _ from do
+  let hits (t : Ty) (size : Nat) : IO Nat := do
+    let xs ← Gen.sampleWithSeed 40 (fun _ => ArbitrarySizedSuchThat.arbitrarySizedST (fun e => HT e t) size) 5 11
+    return (xs.filterMap id).size
+  let cases : List (Ty × Nat) := [(.set (.set .int), 2), (.set (.set (.set .int)), 3),
+    (.pair (.pair .int .int) (.set (.set .int)), 4)]
+  cases.mapM fun (t, f) => do return (f, ← hits t (f - 1), decide ((← hits t f) > 0))
 -- the shortcut: falls back
 #guard specimen_gen_FT_HT2_0__SpecimenTest_Correctness_Suite_Floors_Certified_FT.floor (.set (.set (.set .int))) == 1
 /-- info: 'FT.specimen_gen_FT_HT_0__SpecimenTest_Correctness_Suite_Floors_Certified_FT.floorSound' depends on axioms: [propext, Classical.choice, Quot.sound] -/

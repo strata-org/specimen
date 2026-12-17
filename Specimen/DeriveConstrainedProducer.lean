@@ -2880,6 +2880,11 @@ def compileSpecComponents (components : List (List SpecKey))
           for cmd in fallback do elabCommand cmd
           logWarning m!"specimen.deriveFloors: {globalName}.floor not derived ({"; ".intercalate why.toList}); \
             its calls get floor 0"
+        -- A candidate that failed while a later one succeeded leaves a less exact floor: said under `reportTotal`,
+        -- so that a change that breaks every certificate shows.
+        if !why.isEmpty && done && Lean.Option.get (← getOptions) specimen.reportTotal then
+          logInfo m!"specimen.deriveFloors: {globalName}.floor: {why.size} earlier candidate(s) did not elaborate \
+            ({"; ".intercalate why.toList |>.take 300}); a less exact floor is used"
         if reportTimers && !why.isEmpty && done then
           timerLog s!"  floorfn {key.inductiveName}{key.outputIndices}: refined floor dropped: {("; ".intercalate why.toList).take 400}"
         if reportTimers then
