@@ -92,7 +92,12 @@ partial def groundExpr? : ConstructorExpr → MetaM (Option Expr)
     for a in as do
       let some e ← groundExpr? a | return none
       es := es.push e
-    return some (mkAppN (← mkConstWithFreshMVarLevels n) es)
+    -- `mkAppM` fixes the universe levels from the arguments' types; fresh level metavariables left
+    -- open here would be rigid inside the instance search (`withNewMCtxDepth`), so `List (α × β)`'s
+    -- `DecidableEq` would not be found.
+    if es.isEmpty then return some (← mkConstWithFreshMVarLevels n)
+    try return some (← mkAppM n es)
+    catch _ => return some (mkAppN (← mkConstWithFreshMVarLevels n) es)
   | .Lit l => return some (.lit l)
   | .CSort l => return some (.sort l)
   | _ => return none
@@ -142,15 +147,26 @@ private def classOfOutputs (cls : Name) (rel : Name) (lvls : List Level) (args :
   let nLvls := (← getConstInfo cls).levelParams.length
   return mkApp2 (.const cls (if nLvls == 0 then [] else [v])) ty p
 
+/-- `hasTotalInstanceAt`'s answers while a cache is in force (set by `derive_mutual` around its search). -/
+initialize totalInstanceCache : IO.Ref (Option (Std.HashMap (SpecKey × String) Bool)) ← IO.mkRef none
+
 /-- Whether `key` has a total instance: `Decidable` for a checker, `TotalFor` of its outputs for an
     enumerator. `siteArgs` are a use site's arguments; ground type arguments among them are fixed, so
     that a polymorphic relation's instance needing `DecidableEq α`, say, can be found. -/
-def hasTotalInstanceAt (key : SpecKey) (siteArgs : List ConstructorExpr) : MetaM Bool :=
-  match key.deriveSort, key.outputIndices with
-  | .Checker, [] => hasClassInstanceAt ``Decidable key siteArgs
-  | .Enumerator, _ :: _ => hasClassInstanceAt ``Specimen.TotalFor key siteArgs
-  -- a checker has no outputs and an enumerator has some: any other key has no instance of either
-  | _, _ => return false
+def hasTotalInstanceAt (key : SpecKey) (siteArgs : List ConstructorExpr) : MetaM Bool := do
+  -- Scoring a schedule asks this per step, per candidate, and instance resolution is the cost. The
+  -- search elaborates no command, so the instances in scope are fixed through it.
+  let ck := (key, toString (repr siteArgs))
+  let cache? ← totalInstanceCache.get
+  if let some m := cache? then
+    if let some b := m[ck]? then return b
+  let r ← match key.deriveSort, key.outputIndices with
+    | .Checker, [] => hasClassInstanceAt ``Decidable key siteArgs
+    | .Enumerator, _ :: _ => hasClassInstanceAt ``Specimen.TotalFor key siteArgs
+    -- a checker has no outputs and an enumerator has some: any other key has no instance of either
+    | _, _ => pure false
+  totalInstanceCache.modify (·.map (·.insert ck r))
+  return r
 where
   synthOpaque (ty : Expr) : MetaM Bool := do
     let ty ← instantiateMVars ty
@@ -212,10 +228,16 @@ def hasTotalDraw (vs : List Name) (hyp : HypothesisExpr) : MetaM Bool := do
 /-- Whether `key` has a total instance at arbitrary arguments. -/
 def hasTotalInstance (key : SpecKey) : MetaM Bool := hasTotalInstanceAt key []
 
+/-- `hasTypeParams`'s answers: they depend only on the declaration. -/
+initialize hasTypeParamsCache : IO.Ref (Std.HashMap Name Bool) ← IO.mkRef {}
+
 /-- Whether relation `n` has a parameter that is a type. -/
 def hasTypeParams (n : Name) : MetaM Bool := do
+  if let some b := (← hasTypeParamsCache.get)[n]? then return b
   let info ← getConstInfo n
-  forallTelescopeReducing info.type fun xs _ => xs.anyM fun x => return (← inferType x).isSort
+  let b ← forallTelescopeReducing info.type fun xs _ => xs.anyM fun x => return (← inferType x).isSort
+  hasTypeParamsCache.modify (·.insert n b)
+  return b
 
 /-- A mode's inputs that are type parameters, for the size-change analysis. -/
 def typeArgNames (sched : InductiveSchedule) : MetaM (List Name) := do
@@ -316,5 +338,13 @@ def finiteness : ModeProperty SearchFinite where
       let scheduled := (s.baseSchedules ++ s.recSchedules).map (·.1)
       unless iv.ctors.all scheduled.contains do return ⟨false⟩
     return ⟨Specimen.SizeChange.selfTerminates (← getEnv) s (← typeArgNames s)⟩
+
+/-- Modes the finiteness fixpoint has found infinite. `BudgetAwareScore.unbounded` is not scored for
+    them: it ranks a schedule by whether it allows a total worker, and these have none either way.
+    Set only while the fixpoint runs. -/
+initialize knownInfinite : IO.Ref (Std.HashSet SpecKey) ← IO.mkRef {}
+
+/-- The modes the running `derive_mutual` was asked for, as (relation, output positions). -/
+initialize rootModes : IO.Ref (List (Name × List Nat)) ← IO.mkRef []
 
 end Specimen

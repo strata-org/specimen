@@ -565,6 +565,13 @@ def totalPremise (v : Name) (hyp : HypothesisExpr) : TermElabM Bool := do
   unless Lean.Option.get (← getOptions) specimen.emitTotal do return false
   Specimen.hasTotalDraw [v] hyp
 
+/-- Under `specimen.preferTotal`, whether the check `hyp` has a total checker (`Decidable`). A
+    generator then decides it, with no size: `DecOpt.decOpt` at `instDecOptOfDecidable`. -/
+def totalCheck (hyp : HypothesisExpr) : TermElabM Bool := do
+  unless Lean.Option.get (← getOptions) specimen.preferTotal do return false
+  unless Lean.Option.get (← getOptions) specimen.emitTotal do return false
+  Specimen.hasTotalInstanceAt { inductiveName := hyp.1, outputIndices := [], deriveSort := .Checker } hyp.2
+
 /-- Under `specimen.preferTotal`, for a premise `hyp` searched for several arguments `vs`: if it has a
     total producer of their tuple, returns the variables in argument order, the tuple's type, and
     `hyp` with each variable replaced by its projection out of the tuple variable `p`. -/
@@ -620,6 +627,39 @@ private def totalPremiseProducer? (varsTys : List (Name × Option ConstructorExp
     let some (vs', tupleTy, hyp') ← totalPremiseMulti varsTys hyp p | return none
     return some (totalRun p (some (ToExpr.toExpr tupleTy)) hyp', vs'.map nameAndConstructorExprToTypedVar)
 
+/-- A step of a generator's schedule that calls `targetInductive` (in
+    another mode) through its total producer, as `scheduleStepToMExp` compiles it (`TotalFor.run`,
+    no size). -/
+def totalCallStep (targetInductive : Name) (gen : Bool := true) : ScheduleStep → TermElabM Bool
+  | .SuchThat vs (.NonRec hyp) ps => do
+    unless Lean.Option.get (← getOptions) specimen.emitBasalt do return false
+    unless ps matches .Generator do return false
+    unless hyp.1 == targetInductive do return false
+    return (← totalPremiseProducer? vs hyp).isSome
+  -- a generator's check of its relation in another mode, by that mode's total checker
+  | .Check (.NonRec hyp) _ => do
+    unless gen && Lean.Option.get (← getOptions) specimen.emitBasalt do return false
+    unless hyp.1 == targetInductive do return false
+    totalCheck hyp
+  | _ => return false
+
+/-- `specimen.sizeFreeTotals`: `totalCallStep`, so that a rule whose only calls to its relation are
+    such steps is a base rule. -/
+def sizeFreeStep (targetInductive : Name) (step : ScheduleStep) (gen : Bool := true) : TermElabM Bool := do
+  unless Lean.Option.get (← getOptions) specimen.sizeFreeTotals do return false
+  totalCallStep targetInductive gen step
+
+/-- Whether a step consumes the size: a (mutually) recursive call, or a call to `targetInductive` in
+    another mode that is not size-free (`sizeFreeStep`). -/
+def stepConsumesSize (targetInductive : Name) (step : ScheduleStep) (gen : Bool := true) : TermElabM Bool := do
+  let src? : Option Source := match step with
+    | .Unconstrained _ src _ | .SuchThat _ src _ | .Check src _ => some src
+    | _ => none
+  match src? with
+  | some (.Rec ..) | some (.MutRec ..) => return true
+  | some (.NonRec (rel, _)) => return rel == targetInductive && !(← sizeFreeStep targetInductive step gen)
+  | none => return false
+
 /-- Compiles a `ScheduleStep` to an `MExp`.
      Note that `MExp` that is returned by this function is represented
      as a function `MExp → MExp`, akin to difference lists in Haskell
@@ -634,7 +674,7 @@ private def totalPremiseProducer? (varsTys : List (Name × Option ConstructorExp
 -/
 
 def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (outputType : Expr) (fuelPrimeName : Name) (sizeExpr : MExp) (targetInductive : Name)
-    (basaltWorkers : Bool := false) : CompileScheduleM MExp :=
+    (basaltWorkers : Bool := false) (gen : Bool := false) : CompileScheduleM MExp :=
   match step with
   | .Unconstrained v src prodSort => do
     let monadSort := prodSortToMonadSort prodSort
@@ -682,8 +722,8 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
         let search := .MApp .allowImplicit (.MConst (Name.mkStr2 "Specimen" "searchWorker")) [call]
         return .MBind .CheckerSearch search typedVars k
       pure $ .MBind monadSort call typedVars k
-  | .Check src polarity =>
-
+  | .Check src polarity => do
+    let total ← monadLift (totalCallStep targetInductive gen step : TermElabM Bool)
     let checker :=
       match src with
       | Source.NonRec hypExpr =>
@@ -693,7 +733,10 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
       -- should share the budget rather than getting the full allocation meant for
       -- independent dependencies.
         let fuel := if hypExpr.1 == targetInductive then sizeExpr else defFuel
-        decOptChecker (hypothesisExprToMExp hypExpr) fuel
+        if total then
+          .MApp .allExplicit (.MConst ``DecOpt.decOpt)
+            [hypothesisExprToMExp hypExpr, .MApp .allowImplicit (.MConst ``instDecOptOfDecidable) [], .MLit (.natVal 0)]
+        else decOptChecker (hypothesisExprToMExp hypExpr) fuel
       | Source.Rec f args | Source.MutRec f args =>
         recCall f fuelPrimeName sizeExpr args
 
@@ -743,7 +786,12 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   let (scheduleSteps, scheduleSort) := schedule
   -- Compute the size expression: split budget across all size-consuming calls
   -- (self-recursive, mutual, and non-recursive calls to the same inductive)
-  let numSizeCalls := Schedules.countSizeConsumingCalls targetInductive scheduleSteps
+  -- Calls through total producers (`TotalFor.run`) take no size, so they get no part of the split.
+  let gen := scheduleSort matches .ProducerSchedule .Generator _
+  let freeFlags ← scheduleSteps.mapM fun st => (monadLift (totalCallStep targetInductive gen st) : CompileScheduleM Bool)
+  let consumingFlags := (scheduleSteps.zip freeFlags).map fun (st, free) =>
+    !free && Schedules.countSizeConsumingCalls targetInductive [st] == 1
+  let numSizeCalls := consumingFlags.count true
   let sizeExpr : MExp :=
     if numSizeCalls ≤ 1 then .MId sizePrimeName
     else .MApp .allExplicit (.MConst ``Nat.div) [.MId sizePrimeName, .MLit (.natVal numSizeCalls)]
@@ -752,16 +800,16 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
     Lean.Option.get (← getOptions) specimen.sizeSplit &&
     scheduleSort matches .ProducerSchedule .Generator _
   let partsName := `__sizes
-  let isSizeConsuming : ScheduleStep → Bool := fun step =>
-    Schedules.countSizeConsumingCalls targetInductive [step] == 1
+  let sizedSteps := (scheduleSteps.zip consumingFlags).filter (·.2) |>.map (·.1)
   let stepSizes : List MExp := Id.run do
     let mut i := 0
     let mut out := #[]
-    for step in scheduleSteps do
-      if budget && isSizeConsuming step then
+    for (_, consuming, free) in scheduleSteps.zip (consumingFlags.zip freeFlags) do
+      if budget && consuming then
         out := out.push (.MApp .allExplicit (.MConst (Name.mkStr3 "Specimen" "SizeSplit" "sizeAt"))
           [.MId partsName, .MLit (.natVal i)])
         i := i + 1
+      else if free then out := out.push (.MLit (.natVal 0))
       else out := out.push sizeExpr
     return out.toList
   -- Determine the *epilogue* of the schedule (i.e. what happens after we
@@ -803,7 +851,7 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   let ns ← getCurrNamespace
   let hasFloor (f : Name) : Bool := env.contains (f ++ `floor) || env.contains (ns ++ f ++ `floor)
   -- A floor can only read what is in scope when the split is drawn: not what a later step binds.
-  let firstSized := scheduleSteps.findIdx? isSizeConsuming
+  let firstSized := consumingFlags.findIdx? id
   let boundBy : ScheduleStep → List Name := fun
     | .Match _ _ p => patternVars p
     | .Unconstrained v _ _ => [v]
@@ -831,14 +879,14 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
       else .MLit (.natVal 0)
     | _, _ => .MLit (.natVal 0)
   let uniformFloor := Lean.Option.get (← getOptions) specimen.splitFloor
-  let anyFloor := floorFn?.isSome || (derived && (scheduleSteps.filter isSizeConsuming).any fun st =>
+  let anyFloor := floorFn?.isSome || (derived && sizedSteps.any fun st =>
     match st with
     | .Unconstrained _ (.Rec f _) _ | .SuchThat _ (.Rec f _) _
     | .Unconstrained _ (.MutRec f _) _ | .SuchThat _ (.MutRec f _) _ => hasFloor f
     | _ => false)
   let split : MExp :=
     if anyFloor then
-      let floors := (scheduleSteps.filter isSizeConsuming).map callFloor
+      let floors := sizedSteps.map callFloor
       let lst := floors.foldr (fun x acc => .MApp .allowImplicit (.MConst ``List.cons) [x, acc])
         (.MConst ``List.nil)
       .MApp .allowImplicit (.MConst (Name.mkStr3 "Specimen" "SizeSplit" "draw")) [lst, .MId sizePrimeName]
@@ -849,7 +897,7 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   -- the floors read.
   let steps (basaltWorkers : Bool) := do
     List.foldrM (fun ((step, sz), i) acc => do
-      let m ← scheduleStepToMExp step defFuel acc recType fuelPrimeName sz targetInductive basaltWorkers
+      let m ← scheduleStepToMExp step defFuel acc recType fuelPrimeName sz targetInductive basaltWorkers gen
       if budget && firstSized == some i then
         return .MBind .Gen split [⟨partsName, some (mkApp (mkConst ``List [0]) (mkConst ``Nat))⟩] m
       return m) epilogue (scheduleSteps.zip stepSizes).zipIdx
