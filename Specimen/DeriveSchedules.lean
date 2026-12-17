@@ -301,7 +301,16 @@ def handleConstrainedOutputs (hyp : HypothesisExpr) (outputVars : List TypedVar)
 
   let outputNamesTypes := outputVars.map (fun x => (x.var, x.type))
 
-  let (patternMatches, args', newOutputs) ← splitThreeLists <$> ctorArgs.mapM (fun arg => do
+  -- The type of the relation's argument at position `i`, when it does not depend on the others: the
+  -- type of the fresh variable standing in for a constructor pattern there.
+  let argType? (i : Nat) : MetaM (Option Expr) := do
+    let some (.inductInfo ii) := (← getEnv).find? ctorName | return none
+    Meta.forallTelescopeReducing ii.type fun xs _ => do
+      let some x := xs[i]? | return none
+      let t ← Meta.inferType x
+      if (Lean.collectFVars {} t).fvarIds.any fun f => xs.any (·.fvarId! == f) then return none
+      return some t
+  let (patternMatches, args', newOutputs) ← splitThreeLists <$> ctorArgs.zipIdx.mapM (fun (arg, i) => do
     let vars := variablesInConstructorExpr arg
 
     match arg with
@@ -317,7 +326,9 @@ def handleConstrainedOutputs (hyp : HypothesisExpr) (outputVars : List TypedVar)
         | none => throwError m!"ConstructorExpr {arg} fails to be converted to pattern in handleConstrainedOutputs"
         | some pat =>
           let newMatch := ScheduleStep.Match .allExplicit newName pat
-          pure (some newMatch, .Unknown newName, some (.UVar newName))
+          match ← argType? i with
+          | some ty => pure (some newMatch, .Unknown newName, some (.TVar ⟨newName, ty⟩))
+          | none => pure (some newMatch, .Unknown newName, some (.UVar newName))
       else
         pure (none, arg, none)
     | .Unknown v =>

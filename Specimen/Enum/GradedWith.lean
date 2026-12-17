@@ -28,7 +28,7 @@ variable {ε : Type} {G : Type → Type}
 
 /-- The union, one tier up, labelled failures being entries like any other. -/
 instance instExceptTCostGraded [Fail G] [Union G] : Backtrack (ExceptT ε (CostGraded G)) :=
-  ⟨fun gs => ExceptT.mk (Backtrack.backtrack (gs.map fun p => (p.1, fun u => (p.2 u).run)))⟩
+  { backtrack := fun gs => ExceptT.mk (Backtrack.backtrack (gs.map fun p => (p.1, fun u => (p.2 u).run))) }
 
 instance instMonoExceptTCostGraded [Gen G] [Fail G] [Union G] [MonoUnion G] :
     MonoBacktrack (ExceptT ε (CostGraded G)) where
