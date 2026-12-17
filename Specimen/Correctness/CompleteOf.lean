@@ -1147,6 +1147,15 @@ def proveSearches (ks : List Nat) : CommandElabM Unit := do
     unless enums.isEmpty do
       unless ← proveSearchHitsParallel enums do liftTermElabM <| proveSearchHits enums
 
+/-- The recorded components an imported file has not proved complete already: a file that proves a
+derivation drawing from another deferred one imports that one's proof, and the components of both are
+recorded in its environment. -/
+def pendingComponents : CommandElabM (List Nat) := do
+  let env ← getEnv
+  let blocks := specimenDeferredExt.getState env
+  return (List.range blocks.size).filter fun k =>
+    (blocks[k]!).any fun (w, _, _) => !env.contains (w ++ `complete)
+
 /-- The options these commands run under: searches proved by `#specimen_prove_all_but` alone, no
 part admitted, a slice's unproved parts left out. -/
 def withProofOptions (x : CommandElabM α) : CommandElabM α :=
@@ -1203,16 +1212,14 @@ elab_rules : command
     auditWorkers ws "soundness" false
   | `(#specimen_prove_all_but [$cs,*]) => withProofOptions do
     let skip ← cs.getElems.mapM resolveComponent
-    let n := (specimenDeferredExt.getState (← getEnv)).size
-    proveSearches (List.range n)
-    for k in [:n] do
-      if skip.contains k then continue
+    let todo := (← pendingComponents).filter (!skip.contains ·)
+    proveSearches todo
+    for k in todo do
       deferredFacts k
       completeBlock (← deferredBlock k)
     let blocks := specimenDeferredExt.getState (← getEnv)
-    let ws := (List.range n).filter (!skip.contains ·) |>.toArray.flatMap fun k =>
-      (blocks[k]!).map (·.1)
-    auditWorkers ws s!"{n - skip.size} components" true
+    let ws := todo.toArray.flatMap fun k => (blocks[k]!).map (·.1)
+    auditWorkers ws s!"{todo.length} components" true
   | `(#specimen_prove_stmts $c) => withProofOptions do
     let k ← resolveComponent c
     deferredFacts k
@@ -1234,15 +1241,16 @@ elab_rules : command
     withProofOptions do
       let blocks := specimenDeferredExt.getState (← getEnv)
       let min := specimen.splitMinWorkers.get opts
-      let large := (List.range blocks.size).filter (blocks[·]!.size ≥ min) |>.toArray
-      proveSearches (List.range blocks.size)
-      for k in [:blocks.size] do
+      let todo ← pendingComponents
+      let large := todo.filter (blocks[·]!.size ≥ min) |>.toArray
+      proveSearches todo
+      for k in todo do
         deferredFacts k
         if large.contains k then completeBlock (← deferredBlock k) .stmts
         else completeBlock (← deferredBlock k)
-      let ws := (List.range blocks.size).filter (!large.contains ·) |>.toArray.flatMap fun k =>
+      let ws := todo.filter (!large.contains ·) |>.toArray.flatMap fun k =>
         (blocks[k]!).map (·.1)
-      auditWorkers ws s!"{blocks.size - large.size} components" true
+      auditWorkers ws s!"{todo.length - large.size} components" true
       modifyEnv (specimenSplitExt.addEntry · { large, opts, ns := sc.currNamespace, openDecls := sc.openDecls })
       let env ← getEnv
       let name (k : Nat) : String :=
