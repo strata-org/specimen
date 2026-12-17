@@ -82,7 +82,9 @@ macro_rules
         List.getD_cons_zero, List.getD_cons_succ] at *) <;>
       first
         | omega
-        | (have := Nat.div_mul_le_self ‹Nat› 2; omega)))
+        | (have := Nat.div_mul_le_self ‹Nat› 2; omega)
+        -- a weight that depends on the size (`if s ≤ 1 then 41 else 3`), case by case
+        | (split <;> omega)))
 
 private partial def headKind (ty : Expr) : MetaM String := do
   let ty ← whnfR (← instantiateMVars ty)
