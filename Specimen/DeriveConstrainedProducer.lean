@@ -2459,7 +2459,11 @@ def compileSpecComponents (components : List (List SpecKey))
         if indSched.alreadyExists || key.deriveSort != .Generator then continue
         let tF0 ← IO.monoNanosNow
         let some (cmds, fallback) ← liftTermElabM (Specimen.DeriveFloors.floorCmds indSched globalName)
-          | continue
+          | do
+            -- `floorCmds` gives none only for a relation with a type parameter
+            logWarning m!"specimen.deriveFloors: no floor for the generator of {key.inductiveName}{key.outputIndices}: a relation with a type parameter \
+              gets none, so its size split runs with floor 0 at every call"
+            continue
         let tF1 ← IO.monoNanosNow
         -- The candidates in turn (refined, then plain); one that does not elaborate (its recursion
         -- not structural, say) is dropped, and if none does the floor is `0`.
@@ -2861,8 +2865,9 @@ def emitSpecComponents
           let t0 ← IO.monoNanosNow
           hook gens
           if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
-            let proved := (← getEnv).contains (gens[0]!.1 ++ `floorSound)
-            timerLine s!"⏱ floor {gens[0]!.2.1} ({gens.size} workers): {((← IO.monoNanosNow) - t0) / 1000000} ms{if proved then "" else " NOT PROVED"}"
+            let env ← getEnv
+            let notProved := gens.filter fun (w, _, _) => !env.contains (w ++ `floorSound)
+            timerLine s!"⏱ floor {gens[0]!.2.1} ({gens.size} workers): {((← IO.monoNanosNow) - t0) / 1000000} ms{if notProved.isEmpty then "" else s!" NOT PROVED for {notProved.size}"}"
     if let some hook := complete then
       let allSorts := Lean.Option.get (← getOptions) specimen.completeAllSorts
       let gens ← (compMeta.filter fun (k, _) => k.deriveSort == .Generator ||
