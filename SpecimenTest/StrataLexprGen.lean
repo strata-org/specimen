@@ -217,9 +217,9 @@ inductive HasTypeAU : List LMonoTy → LExprU → LMonoTy → Prop where
    producer — exactly as in `DeriveArbitrarySuchThat/DeriveSTLCGenerator.lean`.
 
    (`derive_mutual` also explores synthesis-direction companions; the one for the
-   `eq` rule has a fixed `bool` conclusion with nothing to synthesize, yielding a
-   harmless "no output types" warning that we drop.) -/
-#guard_msgs(drop info, drop warning) in
+   `eq` rule has a fixed `bool` conclusion with nothing to synthesize, which derives
+   without a warning.) -/
+#guard_msgs(warning, drop info) in
 derive_mutual (fun Δ τ => ∃ e : LExprU, HasTypeAU Δ e τ)
 
 /-! ## Pretty-printing -/
