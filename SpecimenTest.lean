@@ -200,6 +200,8 @@ import SpecimenTest.PolymorphicDepConstraints
 import SpecimenTest.SamplerAgreementTest
 -- an anonymous parameter is a variable, in the deriver, the `specimen` tactic and the interpreter
 import SpecimenTest.AnonymousBinderTest
+-- every derivation starts from empty caches, and parallel code generation mints distinct names
+import SpecimenTest.DerivationCachesTest
 
 -- Soundness and completeness proofs for derived producers (Computing Correctly with Inductive Relations)
 import Specimen.Correctness
