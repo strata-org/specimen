@@ -3,7 +3,7 @@ import Specimen.Schedules
 import Specimen.Debug
 import Specimen.ModeProperty
 import Specimen.FloorCert
-import Specimen.Fundep
+import Specimen.DeriveTotal
 
 /-!
 # Deriving a relation's floors
@@ -219,15 +219,24 @@ def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
   let binders := rel.toArray.filterMap fun j => allBinders[j]?
   let mut costs : Array (TSyntax `term) := #[]
   let mut leftOut : Array LeftOut := #[]
-  -- Under `specimen.fundep` rules that start with the same call share it, and it runs at the whole
-  -- size, not a part of the split: of such a rule's calls, each takes at most the size, so the floor
-  -- takes the greatest of theirs, not the sum. Whether the rules of the relation share is read from
-  -- its declared dependencies: a rule of a relation with none keeps the sum.
-  let byMax ← if key.deriveSort == .Generator && specimen.fundep.get (← getOptions) &&
-      specimen.fundepShare.get (← getOptions) && specimen.emitBasalt.get (← getOptions) then
-      pure !(← Specimen.Fundep.depsOf key.inductiveName).isEmpty
-    else pure false
+  -- Under `specimen.fundep` rules that start with the same call share it (`fundepSplitSteps`), and it
+  -- runs at the whole size, not a part of the split: of such a rule's calls, each takes at most the
+  -- size, so the floor takes the greatest of theirs, not the sum. Rules are taken to share when
+  -- another rule has the same first call (and the same leading matches and checks).
+  let share : Bool := key.deriveSort == .Generator && specimen.fundep.get (← getOptions) &&
+    specimen.fundepShare.get (← getOptions) && specimen.emitBasalt.get (← getOptions)
+  let leadKey (steps : List ScheduleStep) : Option (List ScheduleStep × ScheduleStep) :=
+    let pre := steps.takeWhile fun | .Match .. | .Check .. => true | _ => false
+    match steps.drop pre.length with
+    | .SuchThat vs src ps :: _ =>
+      let σl : List (Name × Name) := vs.zipIdx.map fun ((v, _), i) => (v, Name.mkSimple s!"__fd0_{i}")
+      some (pre, Specimen.DeriveTotal.renStep (fun n => (σl.lookup n).getD n) (.SuchThat vs src ps))
+    | _ => none
+  let leadKeys := rules.map leadKey
   for steps in rules do
+    let byMax := share && match leadKey steps with
+      | some k => (leadKeys.filter (· == some k)).length ≥ 2
+      | none => false
     let (ls, bound, smaller) := readLeads refined inputs steps known
     -- The calls the generator's split sizes: a call a total producer answers takes no size, and a rule
     -- with only such calls is drawn as a base rule, so it costs nothing at the floor either.
