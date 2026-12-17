@@ -60,10 +60,13 @@ variable. -/
 def subtermsOutsideBinders (p : Expr → Bool) (t : Expr) : Array Expr := Id.run do
   let mut out : Array Expr := #[]
   let mut todo : List Expr := [t]
+  -- Each distinct subterm once: a derived body shares its subterms heavily.
+  let mut seen : Std.HashSet Expr := {}
   while !todo.isEmpty do
     let e := todo.head!
     todo := todo.tail!
-    if e.hasLooseBVars then continue
+    if e.hasLooseBVars || seen.contains e then continue
+    seen := seen.insert e
     if p e then out := out.push e
     match e with
     | .app f a => todo := f :: a :: todo
@@ -95,17 +98,21 @@ def alignFloorAtoms : TacticM Unit := withMainContext do
     if d.isImplementationDetail then continue
     let t ← instantiateMVars d.type
     unless ← isProp t do continue
-    let t' ← Meta.transform t (pre := fun e => do
-      unless isFloor e do return .continue
+    -- Only the applications outside binders can be one of `tgts`; a hypothesis with none (an induction
+    -- hypothesis, say, which is all binders) is left alone, unwalked.
+    let mut repl : Array (Expr × Expr) := #[]
+    for e in subtermsOutsideBinders isFloor t do
+      if tgts.contains e then continue
       for tg in tgts do
-        if e == tg then return .continue
         if e.getAppFn == tg.getAppFn then
-          if ← withNewMCtxDepth (isDefEq e tg) then return .done tg
-      return .continue)
+          if ← withNewMCtxDepth (isDefEq e tg) then
+            repl := repl.push (e, tg)
+            break
+    if repl.isEmpty then continue
+    let t' := t.replace fun x => (repl.find? (·.1 == x)).map (·.2)
     -- A copy at the end of the context: the goal's form may mention what was introduced after `d`.
-    if t' != t then
-      let (_, g') ← (← g.assert (← mkFreshUserName `haligned) t' (mkFVar d.fvarId)).intro1
-      g := g'
+    let (_, g') ← (← g.assert (← mkFreshUserName `haligned) t' (mkFVar d.fvarId)).intro1
+    g := g'
   replaceMainGoal [g]
 
 /-- A proof of `prop` (a relation or its negation) by a `@[specimen_check]` law, whose premise comes
