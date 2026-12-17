@@ -1,5 +1,6 @@
 import Specimen
 import Specimen.Interp
+import Specimen.Basalt
 import Plausible
 
 open Plausible Specimen Specimen.Interp
