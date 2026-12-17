@@ -36,6 +36,9 @@ with positive probability, so its values are exactly the branches' values, and a
 read it as their union (`EnumeratesSome.backtrack`). Universe-polymorphic, like `Fail`. -/
 class Backtrack.{u, v} (G : Type u → Type v) where
   backtrack {α : Type u} : List (Nat × (Unit → G α)) → G α
+  /-- The values of `m`, each once (`specimen.totalDedup`): a reading that lists values may drop
+      repeats; every other reading is `m` itself. -/
+  dedup {α : Type u} [DecidableEq α] : G α → G α := fun m => m
 
 namespace Backtrack
 

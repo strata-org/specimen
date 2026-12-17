@@ -578,13 +578,6 @@ def totalCheck (hyp : HypothesisExpr) : TermElabM Bool := do
     return false
   Specimen.hasTotalInstanceAt { inductiveName := hyp.1, outputIndices := [], deriveSort := .Checker } hyp.2
 
-/-- A step of a schedule that is called directly, with no fuel and no size, as `scheduleStepToMExp`
-    compiles it: a check by a total checker (`totalCheck`), in a generator, an enumerator or a checker.
-    Such a step takes no part of the size split, and does not divide the size the other calls get. -/
-def totalCallStep : ScheduleStep → TermElabM Bool
-  | .Check (.NonRec hyp) _ => totalCheck hyp
-  | _ => return false
-
 /-- Under `specimen.preferTotal`, for a premise `hyp` searched for several arguments `vs`: if it has a
     total producer of their tuple, returns the variables in argument order, the tuple's type, and
     `hyp` with each variable replaced by its projection out of the tuple variable `p`. -/
@@ -639,6 +632,38 @@ private def totalPremiseProducer? (varsTys : List (Name × Option ConstructorExp
     let p := Name.mkSimple "p_total"
     let some (vs', tupleTy, hyp') ← totalPremiseMulti varsTys hyp p | return none
     return some (totalRun p (some (ToExpr.toExpr tupleTy)) hyp', vs'.map nameAndConstructorExprToTypedVar)
+
+/-- A step of a schedule that is called through a total program, as `scheduleStepToMExp` compiles it, with
+    no size: a generator's draw of `targetInductive` (in another mode) from its total producer
+    (`TotalFor.run`), and a check by a derived total checker, of whatever relation, in a generator, an
+    enumerator or a checker (`totalCheck`: `DecOpt.decOpt` at `instDecOptOfDecidable`, no fuel). -/
+def totalCallStep (targetInductive : Name) : ScheduleStep → TermElabM Bool
+  | .SuchThat vs (.NonRec hyp) ps => do
+    unless Lean.Option.get (← getOptions) specimen.emitBasalt do return false
+    unless ps matches .Generator do return false
+    unless hyp.1 == targetInductive do return false
+    return (← totalPremiseProducer? vs hyp).isSome
+  -- a check by a derived total checker, called directly with no fuel and no size, in a generator, an
+  -- enumerator or a checker, of whatever relation (`totalCheck`)
+  | .Check (.NonRec hyp) _ => totalCheck hyp
+  | _ => return false
+
+/-- `specimen.sizeFreeTotals`: `totalCallStep`, so that a rule whose only calls to its relation are
+    such steps is a base rule. -/
+def sizeFreeStep (targetInductive : Name) (step : ScheduleStep) : TermElabM Bool := do
+  unless Lean.Option.get (← getOptions) specimen.sizeFreeTotals do return false
+  totalCallStep targetInductive step
+
+/-- Whether a step consumes the size: a (mutually) recursive call, or a call to `targetInductive` in
+    another mode that is not size-free (`sizeFreeStep`). -/
+def stepConsumesSize (targetInductive : Name) (step : ScheduleStep) : TermElabM Bool := do
+  let src? : Option Source := match step with
+    | .Unconstrained _ src _ | .SuchThat _ src _ | .Check src _ => some src
+    | _ => none
+  match src? with
+  | some (.Rec ..) | some (.MutRec ..) => return true
+  | some (.NonRec (rel, _)) => return rel == targetInductive && !(← sizeFreeStep targetInductive step)
+  | none => return false
 
 /-- Compiles a `ScheduleStep` to an `MExp`.
      Note that `MExp` that is returned by this function is represented
@@ -703,7 +728,7 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
         return .MBind .CheckerSearch search typedVars k
       pure $ .MBind monadSort call typedVars k
   | .Check src polarity => do
-    let total ← monadLift (totalCallStep step : TermElabM Bool)
+    let total ← monadLift (totalCallStep targetInductive step : TermElabM Bool)
     let checker :=
       match src with
       | Source.NonRec hypExpr =>
@@ -767,9 +792,8 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   let (scheduleSteps, scheduleSort) := schedule
   -- Compute the size expression: split budget across all size-consuming calls
   -- (self-recursive, mutual, and non-recursive calls to the same inductive)
-  -- A check by a total checker is called directly, with no size (`totalCallStep`): it takes no part of
-  -- the split, and does not divide the size the other calls get.
-  let freeFlags ← scheduleSteps.mapM fun st => (monadLift (totalCallStep st) : CompileScheduleM Bool)
+  -- Calls through total producers (`TotalFor.run`) take no size, so they get no part of the split.
+  let freeFlags ← scheduleSteps.mapM fun st => (monadLift (totalCallStep targetInductive st) : CompileScheduleM Bool)
   let consumingFlags := (scheduleSteps.zip freeFlags).map fun (st, free) =>
     !free && Schedules.countSizeConsumingCalls targetInductive [st] == 1
   let numSizeCalls := consumingFlags.count true

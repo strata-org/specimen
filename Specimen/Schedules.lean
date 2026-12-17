@@ -566,6 +566,10 @@ structure InductiveSchedule where
       unconstrained, or gets it from a mode that invents it). Searching such a mode from a checker or
       enumerator is generate-and-test (`fabrication`). -/
   inventsOutput : Bool := false
+  /-- The argument positions (among the spec's output indices) some rule fills with a value built
+      from a free draw: drawn unconstrained, matched out of such a value, or taken from such a
+      position of another relation's mode. Finer than `inventsOutput`. -/
+  inventedOutputIdxs : List Nat := []
   /-- Time taken to derive the full spec (in microseconds, includes dep derivation) -/
   derivationTimeUs : Nat := 0
   /-- Per-constructor stats: (name, time in μs, schedules considered, score) -/
