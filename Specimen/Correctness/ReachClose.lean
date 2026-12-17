@@ -1141,6 +1141,8 @@ def closeDeferred (ds : List MVarId) : TacticM (List MVarId) := do
         unless isNatArith (← instantiateMVars d.type) do drop := drop.push d.fvarId
       g.tryClearMany drop
     if ← fastBound g then continue
+    if (← IO.getEnv "SPECIMEN_REACH_FAILS").isSome then
+      timerLog s!"  BOUND {(← Meta.ppGoal g).pretty.take 4000}\n  ENDBOUND"
     let r ← Lean.Elab.Tactic.run g (evalTactic (← `(tactic| reach_bound)))
     unless r.isEmpty do throwError "reach_close: a bound does not close{indentExpr (← g.getType)}"
   if reachStatsOn then
