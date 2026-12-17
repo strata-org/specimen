@@ -447,7 +447,8 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
   if !hasMV && gs.length > 1 && kind != "other" then
     let gTy ← instantiateMVars (← g.getType)
     let tid ← IO.getTID
-    if ((← closedFailures.get).getD tid {}).contains gTy then return none
+    let noCache := (← IO.getEnv "SPECIMEN_NO_CLOSED_CACHE").isSome
+    if !noCache && ((← closedFailures.get).getD tid {}).contains gTy then return none
     match ← reachSolveCore ctr headCache facts [g] deferred (depth + 1) [] with
     | none =>
       closedFailures.modify fun m => m.insert tid ((m.getD tid {}).insert gTy)
