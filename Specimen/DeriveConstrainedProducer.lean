@@ -3137,7 +3137,7 @@ def compileSpecComponents (components : List (List SpecKey))
     let mut defCmds : Array (TSyntax `command) := #[]
     let mut instCmds : Array (TSyntax `command) := #[]
     -- The component's floor functions first (`specimen.deriveFloors`): its workers' splits call them.
-    if Lean.Option.get (← getOptions) specimen.deriveFloors && Lean.Option.get (← getOptions) specimen.sizeSplit
+    if (← deriveFloorsOn) && Lean.Option.get (← getOptions) specimen.sizeSplit
         && Lean.Option.get (← getOptions) specimen.emitBasalt then
       for (key, globalName) in compMeta do
         let some (.done indSched) := finalMemo[key]? | continue
@@ -3147,8 +3147,9 @@ def compileSpecComponents (components : List (List SpecKey))
             (compMeta.toList.map (·.1)))
           | do
             -- `floorCmds` gives none only for a relation with a type parameter
-            logWarning m!"specimen.deriveFloors: no floor for the generator of {key.inductiveName}{key.outputIndices}: a relation with a type parameter \
-              gets none, so its size split runs with floor 0 at every call"
+            if ← deriveFloorsRequested then
+              logWarning m!"specimen.deriveFloors: no floor for the generator of {key.inductiveName}{key.outputIndices}: a relation with a type parameter \
+                gets none, so its size split runs with floor 0 at every call"
             continue
         let tF1 ← IO.monoNanosNow
         -- The candidates in turn (refined, then plain); one that does not elaborate (its recursion
@@ -3290,7 +3291,14 @@ def compileSpecComponents (components : List (List SpecKey))
           logWarning m!"Failed to compile {key.inductiveName}{key.outputIndices}{repr key.deriveSort}: {e.toMessageData}"
       | none =>
         if ← isInductive key.inductiveName then
-          logWarning m!"No schedule found for {key.inductiveName}{key.outputIndices}"
+          -- as in the serial path: a mode that failed to derive is an error, so its callers do not
+          -- silently lack that rule
+          match finalMemo[key]? with
+          | some (.failed msg) =>
+            let sort := match key.deriveSort with
+              | .Generator => "generator" | .Enumerator => "enumerator" | .Checker => "checker" | .Theorem => "theorem"
+            logError m!"No schedule found for {key.inductiveName}{key.outputIndices} {sort}: {msg}"
+          | _ => logWarning m!"No schedule found for {key.inductiveName}{key.outputIndices}"
     compiledComponents := compiledComponents.push (compMeta, defCmds, instCmds)
   if reportTimers then
     logInfo m!"⏱ codegen+pp split (ms): codegen {codegenNs / 1000000}, pp {ppNs / 1000000}{if buildCodeMap then "" else " (pp skipped: richOutput off)"}"
@@ -3549,7 +3557,7 @@ def emitSpecComponents
               unless ens.isEmpty do dispatch (.search ens) soundNames
               for w in ens do
                 if (← getEnv).contains (w ++ `searchSound) then soundNames := soundNames.push (w ++ `searchSound)
-    if Lean.Option.get (← getOptions) specimen.deriveFloors && sound.isSome then
+    if (← deriveFloorsOn) && sound.isSome then
       let gens ← (compMeta.filter fun (k, _) => k.deriveSort == .Generator).mapM fun (k, w) =>
         return (← declared w, k.inductiveName, k.outputIndices)
       let gens ← gens.filterM fun (w, _, _) => do
