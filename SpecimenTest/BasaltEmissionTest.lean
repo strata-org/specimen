@@ -1,6 +1,9 @@
 import Specimen
 import Specimen.Basalt
 
+-- This file tests what the single-relation commands themselves emit (their own elaborators).
+set_option specimen.legacyDeriveCommands true
+
 /-!
 # Generators derived under `specimen.emitBasalt`
 

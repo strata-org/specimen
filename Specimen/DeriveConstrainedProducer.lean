@@ -2902,7 +2902,6 @@ syntax (name := generator_deriver) "derive_generator" term : command
 
 /-- Elaborator for the `derive_generator` command which derives a constrained generator
     using generator schedules from Testing Theorems & the unification algorithm from Generating Good Generators -/
-@[command_elab generator_deriver]
 def elabDeriveGenerator : CommandElab := fun stx => do
   (resetDerivationCaches : IO Unit)
   match stx with
@@ -2929,7 +2928,6 @@ syntax (name := generator_multi_deriver) "derive_generator_multi" term : command
 
 /-- Elaborator for `derive_generator_multi` — same as `derive_generator` but allows each
     hypothesis to produce maximally many outputs at once (requires multi-output instances). -/
-@[command_elab generator_multi_deriver]
 def elabDeriveGeneratorMulti : CommandElab := fun stx => do
   (resetDerivationCaches : IO Unit)
   match stx with
@@ -2948,7 +2946,6 @@ syntax (name := enumerator_deriver) "derive_enumerator" term : command
 
 /-- Elaborator for `derive_enumerator`. The command is the single-relation command `derive_mutual` superseded, and is not ported to
     Basalt: it emits a lazy-list enumerator with `specimen.emitBasalt` set or not. -/
-@[command_elab enumerator_deriver]
 def elabDeriveScheduledEnumerator : CommandElab := fun stx => do
   (resetDerivationCaches : IO Unit)
   withScope (fun sc => { sc with opts := sc.opts.setBool `specimen.emitBasalt false }) do
@@ -3739,7 +3736,15 @@ def elabDeriveMutual : CommandElab := fun stx => do
         split their size. Set specimen.emitBasalt, or turn specimen.deriveFloors off."
   let attrKind ← liftMacroM (Lean.Elab.toAttributeKind stx[0])
   let specEntries := stx[2].getSepArgs
-  withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
+  -- `specimen.emitBasalt` is on by default, but a file that does not import `Specimen.Basalt` cannot name
+  -- the classes the code is emitted against: unless the user set the option, it derives for Plausible.
+  let basaltOff ← do
+    let o ← getOptions
+    pure (specimen.emitBasalt.get o && !o.contains `specimen.emitBasalt
+      && ((← getEnv).getModuleIdx? `Specimen.BasaltBridge).isNone)
+  withScope (fun scope =>
+      let o := scope.opts.set `specimen.multiOutput true
+      { scope with opts := if basaltOff then o.setBool `specimen.emitBasalt false else o }) do
 
       -- Step 1: Parse all specs to get (inductiveName, outputIdxs, deriveSort) and assign global def names
       let mut specMeta : Array (Name × List Nat × Name × DeriveSort) := #[]
@@ -4532,3 +4537,45 @@ def elabDeriveMutual : CommandElab := fun stx => do
           modifyEnv (Specimen.specimenWorkerExt.addEntry · (w, { sort, rel, outs, visibility }))
         for instCmd in instCmds do
           elabCommand (setInstanceVisibility instCmd attrKind)
+/-! ## The single-relation commands are `derive_mutual`
+
+`derive_generator`, `derive_generator_multi`, `derive_enumerator` and `derive_checker` predate `derive_mutual`,
+which derives the same thing with its dependencies (`specimen.autoDeriveDeps`), the Basalt emission and
+every other default. They are `derive_mutual` of one entry now, and deprecated. The old elaborators
+(`elabDeriveGenerator` and the others) remain as functions, unused by the commands. -/
+
+/-- `derive_generator t` is `derive_mutual generator t`. -/
+@[command_elab generator_deriver]
+def elabDeriveGeneratorDeprecated : CommandElab := fun stx => do
+  match stx with
+  | `(derive_generator $descr:term) => do
+    if Lean.Option.get (← getOptions) specimen.legacyDeriveCommands then
+      return ← elabDeriveGenerator stx
+    if Lean.Option.get (← getOptions) specimen.warnDeprecated then
+      logWarning "`derive_generator` is deprecated: it is now `derive_mutual generator (…)`, which also derives its dependencies"
+    elabCommand (← `(derive_mutual generator $descr))
+  | _ => throwUnsupportedSyntax
+
+/-- `derive_generator_multi t` is `derive_mutual generator t` (a generator's outputs are multi-output). -/
+@[command_elab generator_multi_deriver]
+def elabDeriveGeneratorMultiDeprecated : CommandElab := fun stx => do
+  match stx with
+  | `(derive_generator_multi $descr:term) => do
+    if Lean.Option.get (← getOptions) specimen.legacyDeriveCommands then
+      return ← elabDeriveGeneratorMulti stx
+    if Lean.Option.get (← getOptions) specimen.warnDeprecated then
+      logWarning "`derive_generator_multi` is deprecated: it is now `derive_mutual generator (…)`"
+    elabCommand (← `(derive_mutual generator $descr))
+  | _ => throwUnsupportedSyntax
+
+/-- `derive_enumerator t` is `derive_mutual enumerator t`. -/
+@[command_elab enumerator_deriver]
+def elabDeriveEnumeratorDeprecated : CommandElab := fun stx => do
+  match stx with
+  | `(derive_enumerator $descr:term) => do
+    if Lean.Option.get (← getOptions) specimen.legacyDeriveCommands then
+      return ← elabDeriveScheduledEnumerator stx
+    if Lean.Option.get (← getOptions) specimen.warnDeprecated then
+      logWarning "`derive_enumerator` is deprecated: it is now `derive_mutual enumerator (…)`"
+    elabCommand (← `(derive_mutual enumerator $descr))
+  | _ => throwUnsupportedSyntax

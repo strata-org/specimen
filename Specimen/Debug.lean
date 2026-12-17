@@ -355,6 +355,21 @@ def deriveFloorsRequested {m : Type → Type} [Monad m] [MonadOptions m] : m Boo
   let o ← getOptions
   return o.contains `specimen.deriveFloors && specimen.deriveFloors.get o
 
+/-- When true, the single-relation commands `derive_generator`, `derive_generator_multi`,
+    `derive_enumerator` and `derive_checker`, which are `derive_mutual` of one entry now, say so. -/
+register_option specimen.warnDeprecated : Bool := {
+  defValue := true
+  descr := "warn that derive_generator, derive_generator_multi, derive_enumerator and derive_checker are deprecated in favor of derive_mutual"
+}
+
+/-- When true, `derive_generator`, `derive_generator_multi`, `derive_enumerator` and `derive_checker` run
+    their own elaborators, as before they became `derive_mutual` of one entry. For tests of what those
+    emitted; the elaborators are to go. -/
+register_option specimen.legacyDeriveCommands : Bool := {
+  defValue := false
+  descr := "run the single-relation derive commands' own elaborators instead of derive_mutual (deprecated)"
+}
+
 /-- Fuel for derived generators (termination device). High values are fine; only decrease for testing. -/
 register_option specimen.fuel : Nat := {
   defValue := 10000
