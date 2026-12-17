@@ -176,6 +176,12 @@ register_option specimen.totalWeightSize : Nat := {
     `specimen.weightModifier`, each weight at least 1), since a total program has no size of its own"
 }
 
+/-- The most values a finite type may have for a total worker to enumerate it. -/
+register_option specimen.finiteTypeLimit : Nat := {
+  defValue := 10000
+  descr := "the most values a finite type may have for a total checker or enumerator to enumerate it; a larger type counts as unbounded"
+}
+
 /-- When true, `derive_mutual` also derives a total worker (no fuel, no size) for each checker and
     enumerator whose termination it can show (`Specimen.DeriveTotal`). -/
 register_option specimen.emitTotal : Bool := {
