@@ -3394,7 +3394,9 @@ elab_rules : command
       let key := soundCallKey c
       if done.contains key then continue
       if !floors && c matches .floors .. then continue
+      let t0 ← IO.monoMsNow
       runSoundCall c soundNames
+      timerLog s!"sound {key.take 120}: {(← IO.monoMsNow) - t0} ms"
       modifyEnv (specimenSoundReplayedExt.addEntry · key)
       for n in soundCallNames c (← getEnv) do
         unless soundNames.contains n do soundNames := soundNames.push n
