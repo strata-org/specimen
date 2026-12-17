@@ -138,7 +138,10 @@ initialize specimenFloorHook.set <| some fun gens => do
   let msgs := saved.messages
   let errorCount (st : Command.State) : Nat := (st.messages.toList.filter (·.severity == .error)).length
   try
-    if Lean.Option.get (← getOptions) specimen.parallelProofs && (← IO.getEnv "SPECIMEN_PAR_NO_FLOOR").isNone then
+    -- The per-worker parallel proof (`SPECIMEN_PAR_FLOOR`) leaves the floors of some workers unproved that the
+    -- block proof closes (a derived checker's fact is not found in its tasks), and its tasks log the failure
+    -- where it cannot be caught: the block proof is the default.
+    if Lean.Option.get (← getOptions) specimen.parallelProofs && (← IO.getEnv "SPECIMEN_PAR_FLOOR").isSome then
       if ← proveFloorSoundsParallel (gens.map (·.1)) then
         -- A tactic that logs an error and recovers leaves a theorem that depends on `sorry`: that is
         -- a floor not proved, reported as one, and the theorem not kept.
