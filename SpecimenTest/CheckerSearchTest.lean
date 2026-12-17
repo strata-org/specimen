@@ -22,7 +22,7 @@ inductive Between : Nat → Nat → Nat → Prop where
   | here : ∀ lo hi, lo ≤ hi → Between lo hi lo
   | there : ∀ lo hi n, Between (lo + 1) hi n → Between lo hi n
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_mutual enumerator (fun lo hi => ∃ n, Between lo hi n)
 
 /-- The strict reading's answer: the disjunction of every entry, in order, a label undecided. -/
@@ -51,7 +51,7 @@ inductive Mem {α : Type} : α → List α → Prop where
 inductive Uses : Nat → Prop where
   | mk : ∀ n l, Mem n l → Uses n
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_mutual checker (fun n => Uses n)
 
 -- The enumeration of lists for `∃ l, Mem 3 l` at size 8 runs to the hundreds of millions.
