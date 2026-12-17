@@ -1452,7 +1452,7 @@ elab_rules : tactic
             let ty ← whnfR (← inferType a)
             return if ty.isAppOf ``BacktrackGenFor then a.getAppFn.constName? else none
           insts := insts ++ ps.map toString
-        timerLog s!"  REACHFAIL in {(← Term.getDeclName?).getD `_} insts {insts}\n{((← Meta.ppGoal g).pretty).take 6000}\n  ENDFAIL"
+        timerLog s!"  REACHFAIL in {(← Term.getDeclName?).getD `_} insts {insts}\n{((← Meta.ppGoal g).pretty).take 60000}\n  ENDFAIL"
       -- the unconstrained draws in the goal whose type has no completeness instance: their values
       -- cannot be chosen, which is the likely cause
       let draws ← IO.mkRef (#[] : Array (Expr × Expr))
