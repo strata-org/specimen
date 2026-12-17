@@ -553,6 +553,9 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
         return some d
     if let some d ← firstOf [
         (do g.refl; pure []),
+        -- an equation the case has as a premise (`isCedarIdent a = true`, which a hand-written
+        -- generator's completeness asks for), once it has nothing left to choose
+        (do if hasMV then throwError "witnesses to choose" else g.assumption; pure []),
         (Lean.Elab.Tactic.run g (evalTactic (← `(tactic|
           simp only [Prod.mk.injEq, List.cons.injEq, reduceCtorEq] <;> (try constructor)))))] then
       return some d
