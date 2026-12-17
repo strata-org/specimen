@@ -994,6 +994,8 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
             unless ← isProp d.type do continue
             unless isNatArith (← instantiateMVars d.type) do drop := drop.push d.fvarId
           g.tryClearMany drop
+        if (← IO.getEnv "SPECIMEN_REACH_FAILS").isSome then
+          timerLog s!"  ARITH {(← Meta.ppGoal g').pretty.take 3000}\n  ENDARITH"
         let r ← timedT "c_othertac" <| Lean.Elab.Tactic.run g' (evalTactic (← `(tactic|
           first | assumption | reach_bound)))
         unless r.isEmpty do throwError "open"
