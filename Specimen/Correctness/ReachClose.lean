@@ -506,6 +506,8 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
     (if reachStatsOn then bump "save_us" ((ts' - ts) / 1000) else pure () : IO Unit)
     (ctr.modify (· + 1) : IO Unit)
     (if reachStatsOn then bump kind (1) else pure () : IO Unit)
+    let limit := specimen.reachAttemptLimit.get (← getOptions)
+    if limit > 0 && (← ctr.get) > limit then return none
     -- a choice that runs out of its heartbeats (a budgeted `simp_all`, say) fails like any other:
     -- `try` would let the runtime exception through and fail the whole case
     tryCatchRuntimeEx (do

@@ -268,6 +268,16 @@ register_option specimen.reachExtended : Bool := {
     does not close, which pays nothing for the cases it does"
 }
 
+register_option specimen.reachAttemptLimit : Nat := {
+  defValue := 0
+  descr := "`reach_close` gives up (the goal fails, as any search that finds nothing) after this many choices; 0, no limit"
+}
+
+register_option specimen.reachSliceLimit : Nat := {
+  defValue := 0
+  descr := "`specimen.reachAttemptLimit` for the parts `#specimen_prove_part` proves, whose failure leaves a part to the assembly, which has the facts a later component proves: a search that fails for want of one does not run to its end. 0, no limit"
+}
+
 register_option specimen.reachSimpAll : Bool := {
   defValue := true
   descr := "`reach_close` tries `simp_all` last on a check's premise (costly; rarely what closes it)"
