@@ -2616,7 +2616,9 @@ def compileSpecComponents (components : List (List SpecKey))
         -- A mode that is used or requested but failed to derive (e.g. a rule with no schedule).
         -- Report it: its callers would otherwise silently lack that rule.
         if ← isInductive key.inductiveName then
-          logError m!"No schedule found for {key.inductiveName}{key.outputIndices} {repr key.deriveSort}: {msg}"
+          let sort := match key.deriveSort with
+            | .Generator => "generator" | .Enumerator => "enumerator" | .Checker => "checker" | .Theorem => "theorem"
+          logError m!"No schedule found for {key.inductiveName}{key.outputIndices} {sort}: {msg}"
       | _ =>
         -- A non-inductive head (`LE.le`, `Not`, …) never has a schedule: the emitted code calls its
         -- `DecOpt` instance, which the existence check cannot always see with the arguments left open,
@@ -2959,6 +2961,7 @@ private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (
   -- Infinite modes whose schedules use a mode found infinite since; re-derived once the finite
   -- modes settle (an infinite mode's choice changes no other mode's value).
   let mut stale : Array SpecKey := #[]
+  let mut converged := false
   for round in [:64] do
     let mut found : List SpecKey := []
     let keysBefore : Std.HashSet SpecKey := .ofList ((← memo.get).toList.map (·.1))
@@ -2998,7 +3001,14 @@ private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (
     if Lean.Option.get (← getOptions) specimen.reportTotal then
       logInfo m!"specimen.emitTotal: finiteness round {round + 1}: {found.length} found infinite, \
         {pending.length} to check, {rederived} re-derived so far"
-    if pending.isEmpty then break
+    if pending.isEmpty then
+      converged := true
+      break
+  -- Not unsound (a mode wrongly marked finite then fails to get its total worker, one wrongly marked
+  -- infinite loses it), but the values are half-updated, and nothing else would say so.
+  unless converged do
+    logWarning m!"specimen.emitTotal: the finiteness fixpoint did not converge in 64 rounds, so some \
+      modes may lack a total worker they could have"
 
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do

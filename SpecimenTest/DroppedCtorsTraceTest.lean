@@ -17,6 +17,6 @@ set_option trace.specimen.droppedCtors true in
 #guard_msgs (trace, drop info, drop warning, drop error, substring := true) in
 derive_mutual checker (fun n => AllBelow n)
 
-/-- error: No schedule found for AllBelow[] Schedules.DeriveSort.Checker: Failed to derive schedules for AllBelow: AllBelow[] has no schedule for AllBelow.step -/
+/-- error: No schedule found for AllBelow[] checker: Failed to derive schedules for AllBelow: AllBelow[] has no schedule for AllBelow.step -/
 #guard_msgs (error, drop info, drop warning, substring := true) in
 derive_mutual checker (fun n => AllBelow n)
