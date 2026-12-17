@@ -1,5 +1,9 @@
 import Specimen
 
+-- This file tests what the single-relation commands themselves emit (the Plausible path, their own elaborators).
+set_option specimen.legacyDeriveCommands true
+set_option specimen.emitBasalt false
+
 /-- An inductive type with no non-recursive constructors. -/
 inductive InfiniteTree' where
   | node : InfiniteTree' → InfiniteTree' → InfiniteTree'
