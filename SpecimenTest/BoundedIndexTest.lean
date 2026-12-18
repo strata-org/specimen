@@ -22,6 +22,7 @@ inductive Pick : List Nat → List Nat → Prop where
 -- program (a `TotalFor` instance is derived).
 set_option specimen.emitBasalt true in
 set_option specimen.scoreType "Scoring.BudgetAwareScore" in
+#guard_msgs (drop info) in
 derive_mutual generator (fun xs => ∃ ps, Pick xs ps)
 
 example (xs : List Nat) : Specimen.TotalFor (List Nat) (fun ps => Pick xs ps) := inferInstance
@@ -32,6 +33,10 @@ inductive Pick' : List Nat → List Nat → Prop where
   | mk : ∀ xs i ps, i < xs.length + 1 → PickAt xs (id i) ps → Pick' xs ps
 
 set_option specimen.scoreType "Scoring.BudgetAwareScore" in
+#guard_msgs (drop info) in
 derive_mutual generator (fun xs => ∃ ps, Pick' xs ps)
+
+-- the generator exists, not only no error
+example : ArbitrarySizedSuchThat (List Nat) (fun ps => Pick' [1, 2] ps) := inferInstance
 
 end BoundedIndexTest
