@@ -23,6 +23,17 @@ class DecOpt (P : Prop) where
 instance [Decidable P] : DecOpt P where
   decOpt := fun _ => .ok (decide P)
 
+set_option warn.classDefReducibility false in
+/-- The `DecOpt` of a premise a total checker decides: its verdict `b`, which `h` says is `P`'s, at every
+    fuel. The fuel is ignored, so the answer is never inconclusive. This is the instance a derived checker
+    has under `specimen.preferTotal` when it has a total worker `W.dec` (`h` is `W.dec_iff`): its laws,
+    that `ok true` means `P`, `ok false` means `¬ P`, and each is the verdict at every fuel when it holds,
+    are stated of it in `Specimen.Correctness` (`DecOpt.ofTotal_ok_true` and the `DecOptCompleteAll`
+    instances). `h` is only for them: the instance runs `b`. It is not reducible, so that unifying an
+    instance with `DecOpt.ofTotal ?b ?h` finds `h` (unfolding it would leave only `b`). -/
+def DecOpt.ofTotal {P : Prop} (b : Bool) (_h : b = true ↔ P) : DecOpt P where
+  decOpt := fun _ => .ok b
+
 
 ----------------------------------------------------------------------------------
 -- Combinators for checkers (adapted from QuickChick sourcecode)

@@ -81,6 +81,11 @@ def unqualifiedEnumSizedSTFn : Ident := mkIdent $ Name.mkStr1 "enumSizedST"
 def unqualifiedDecOptFn : Ident := mkIdent $ Name.mkStr1 "decOpt"
 def decOptFn : Ident := mkIdent $ Name.mkStr2 "DecOpt" "decOpt"
 
+/-- The name of the `DecOpt` instance of the checker `w` that runs its total worker (`DecOpt.ofTotal`),
+    declared by `DeriveTotal` under `specimen.preferTotal`. The fuelled worker's own instance has lower
+    priority where this one exists. -/
+def totalDecOptInstName (w : Name) : Name := w ++ `instDecOpt
+
 
 -- Idents for commonly-used types / constructors / type constructors
 def boolIdent : Ident := mkIdent ``Bool

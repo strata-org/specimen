@@ -78,6 +78,16 @@ def decidableOfDecOptAll (P : Prop) [DecOpt P] [DecOptCompleteAll P] [DecOptRefu
 instance {P : Prop} [Decidable P] : DecOptCompleteAll P := ⟨fun h _ => by simp [DecOpt.decOpt, h]⟩
 instance {P : Prop} [Decidable P] : DecOptRefuteCompleteAll P := ⟨fun h _ => by simp [DecOpt.decOpt, h]⟩
 
+/-- A premise a total checker decides (`DecOpt.ofTotal`) is checked true at every size when it holds. -/
+instance ofTotalCompleteAll {P : Prop} {b : Bool} {h : b = true ↔ P} :
+    @DecOptCompleteAll P (DecOpt.ofTotal b h) :=
+  @DecOptCompleteAll.mk P (DecOpt.ofTotal b h) fun hp _ => congrArg Except.ok (h.2 hp)
+/-- And checked false at every size when it fails. -/
+instance ofTotalRefuteCompleteAll {P : Prop} {b : Bool} {h : b = true ↔ P} :
+    @DecOptRefuteCompleteAll P (DecOpt.ofTotal b h) :=
+  @DecOptRefuteCompleteAll.mk P (DecOpt.ofTotal b h) fun hn _ =>
+    congrArg Except.ok (Bool.eq_false_iff.2 fun hb => hn (h.1 hb))
+
 namespace BacktrackGenForComplete
 
 variable {P : α → Prop} [BacktrackGenFor α P] [BacktrackGenForComplete α P]

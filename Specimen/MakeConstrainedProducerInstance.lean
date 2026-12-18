@@ -482,6 +482,20 @@ def mkConstrainedProducerMutualPieces
     let instCmd ← match deriveSort with
       | .Checker | .Theorem => do
         let arbitraryTypeParamInstances ← mkTypeClassInstanceBindersAt typeParamsAt instTypeClasses
+        -- A checker with a total worker, under `specimen.preferTotal`, has the `DecOpt` instance that runs
+        -- it (`DeriveTotal.instCmd`, declared before this one): this one, of the fuelled worker, yields
+        -- to it, so nothing finds it. The fuelled worker itself stays, with its laws.
+        let totalInst ← do
+          if Lean.Option.get (← getOptions) specimen.preferTotal && Lean.Option.get (← getOptions) specimen.emitTotal then
+            let n := totalDecOptInstName globalDefName
+            let env ← getEnv
+            pure (env.contains n || env.contains ((← getCurrNamespace) ++ n))
+          else pure false
+        if totalInst then
+          `(command|
+            instance (priority := low) $arbitraryTypeParamInstances:bracketedBinder* : $decOptTypeclass (@$(mkIdent inductiveName) $args*) where
+              $unqualifiedDecOptFn:ident := fun $freshSizeIdent => $callExpr)
+        else
         `(command|
           instance $arbitraryTypeParamInstances:bracketedBinder* : $decOptTypeclass (@$(mkIdent inductiveName) $args*) where
             $unqualifiedDecOptFn:ident := fun $freshSizeIdent => $callExpr)

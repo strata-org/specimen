@@ -688,6 +688,11 @@ def proveCompleteMutualParallel (items : Array (Name × Name × Array Nat)) (fac
       mutualFinish items stmts st
       timerLog s!"  cblock {w₀} {st.rN} assemble {tG - tF} finish {(← IO.monoMsNow) - tG} ms"
 
+/-- Whether the checker `w` has the `DecOpt` instance that runs its total worker (`DecOpt.ofTotal`, under
+`specimen.preferTotal`), and so no instance of the fuelled worker in force. -/
+def hasTotalDecOpt (env : Environment) (w : Name) : Bool :=
+  env.contains (Idents.totalDecOptInstName w)
+
 /-- The derived `BacktrackGenFor` instance that runs `w`, with its class arguments. -/
 def instanceOf (wN : Name) : MetaM (Option (Name × Expr)) := do
   let st := Meta.instanceExtension.getState (← getEnv)
@@ -704,6 +709,10 @@ def instanceOf (wN : Name) : MetaM (Option (Name × Expr)) := do
 def proveInstComplete (wN : Name) (nArgs nOut : Nat) : TermElabM Unit := do
   let env ← getEnv
   let chk := isCheckerWorker env wN
+  -- A checker with a total worker (`specimen.preferTotal`): the instance in force is the total one,
+  -- `DecOpt.ofTotal`, whose completeness (at every size) is its law's (`DecOptCompleteAll`). The
+  -- fuelled worker's instance is of lower priority, and no query reaches it.
+  if chk && hasTotalDecOpt env wN then return
   let (cls, law) := if chk then (``DecOpt, ``DecOptComplete)
     else if isEnumWorker env wN then (``EnumFor, ``EnumForComplete)
     else (``BacktrackGenFor, ``BacktrackGenForComplete)
@@ -962,8 +971,13 @@ def workerSort? (env : Environment) (w : Name) : Option String :=
     | .Generator => some "gen" | .Enumerator => some "enum" | .Checker => some "check" | .Theorem => none
 
 /-- The laws a worker of sort `sort` has once proved sound (`complete := false`) or complete. -/
-def requiredLaws (sort : String) (complete : Bool) : List Name :=
-  if complete then (if sort == "enum" then [`complete, `instComplete, `searchHits] else [`complete, `instComplete])
+def requiredLaws (sort : String) (complete : Bool) (totalInst : Bool := false) : List Name :=
+  if complete then
+    if sort == "enum" then [`complete, `instComplete, `searchHits]
+    -- a checker whose `DecOpt` instance is the total worker's has its instance's completeness from
+    -- `dec_iff` (`DecOptCompleteAll`), not a law of its own
+    else if totalInst then [`complete]
+    else [`complete, `instComplete]
   else match sort with
     | "gen" => [`sound]
     | "enum" => [`sound, `searchSound]
@@ -984,7 +998,7 @@ def missingLaws (env : Environment) (ws : Array Name) (complete : Bool) : Array 
   let mut out := #[]
   for (w, sort) in sorted do
     if proved w sort then
-      for l in requiredLaws sort complete do
+      for l in requiredLaws sort complete (sort == "check" && hasTotalDecOpt env w) do
         unless env.contains (w ++ l) do out := out.push (w ++ l)
   return out
 
@@ -1026,12 +1040,14 @@ syntax (name := specimenAudit) "#specimen_audit " str : command
     logInfo m!"{k}: workers {ws.size}; sound {has "sound"}; checkSound {has "checkSound"}; searchSound {has "searchSound"}; complete {has "complete"}; instComplete {has "instComplete"}; searchHits {has "searchHits"}"
   -- total workers' laws: `dec_iff` for checkers, `run_holds` for enumerators
   let totals := ws.filterMap fun (w, _) => #[w ++ `dec_iff, w ++ `run_holds].find? env.contains
-  unless totals.isEmpty do logInfo m!"total: {totals.size} workers with laws"
+  unless totals.isEmpty do
+    let insts := (ws.filter fun (w, _) => hasTotalDecOpt env w).size
+    logInfo m!"total: {totals.size} workers with laws{if insts > 0 then s!"; {insts} checkers whose DecOpt runs the total worker" else ""}"
   let roots := ws.filterMap fun (w, _) => if env.contains (w ++ `complete) then some (w ++ `complete) else none
   -- every law of every worker: soundness, the searches', completeness, the instances'
   let laws := ws.flatMap fun (w, _) =>
     #[`sound, `checkSound, `searchSound, `searchFinds, `searchHits, `complete, `instComplete,
-      `instSearch, `dec_iff, `run_holds].filterMap fun s => if env.contains (w ++ s) then some (w ++ s) else none
+      `instSearch, `dec_iff, `run_holds, `instDecOpt].filterMap fun s => if env.contains (w ++ s) then some (w ++ s) else none
   -- laws missing: those the derivations asked for, and besides soundness if any worker has it and
   -- completeness if any has it
   let names := ws.map (·.1)
@@ -1112,7 +1128,7 @@ def auditWorkers (ws : Array Name) (what : String) (complete : Bool) : CommandEl
     throwError "{what}: {missing.size} laws were not proved: {missing.toList.take 20}"
   let laws := ws.flatMap fun w =>
     #[`sound, `checkSound, `searchSound, `searchFinds, `searchHits, `complete, `instComplete,
-      `instSearch].filterMap fun s => if env.contains (w ++ s) then some (w ++ s) else none
+      `instSearch, `instDecOpt].filterMap fun s => if env.contains (w ++ s) then some (w ++ s) else none
   let memo := auditWalk env laws
   let bad := laws.filter (memo.getD · false)
   unless bad.isEmpty do

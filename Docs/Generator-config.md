@@ -231,6 +231,25 @@ generator draws the values of a premise from the premise's total program when it
 `TotalFor` instances included), where it used to call the fuelled worker at a split of its size. So the
 distribution of such a draw no longer depends on the generator's size, only on the weights below.
 
+A checker is the other half. With `specimen.preferTotal`, a checker that has a total worker `W.dec` also has
+the `DecOpt` instance that runs it, `DecOpt.ofTotal`: `DecOpt.decOpt (R ins) n` is `.ok (W.dec ins)` at every
+fuel and size `n`, so it is never inconclusive, where the fuelled worker is inconclusive past its fuel. This
+is the instance a generator, an enumerator or a checker finds for a premise it checks through `DecOpt`, so the
+verdict a derived program acts on is the total one. The fuelled worker is still derived (its recursive calls
+inside its own block, and its laws), and its own `DecOpt` instance is declared with lower priority, so that
+nothing finds it where the total one exists. Without `specimen.preferTotal`, or for a checker with no total
+worker, nothing changes: `DecOpt` runs the fuelled worker.
+
+The laws of the total instance are `W.dec_iff`'s, so they need no proof of their own and hold of every such
+checker: `DecOpt.ofTotal_ok_true` and `DecOpt.ofTotal_ok_false` (a verdict of `.ok true` means the relation
+holds, `.ok false` that it does not), and, in `Specimen.Correctness`, `DecOptCompleteAll` and
+`DecOptRefuteCompleteAll` (the verdict is `.ok true` for a relation that holds, `.ok false` for one that does
+not, at every size), from which the bounded `DecOptComplete` and `DecOptRefuteComplete` follow. The proofs a
+derivation asks for (`specimen.emitSound`, `specimen.emitComplete`) read a check through them: `check_hyps`
+reads a hypothesis `W.dec ins = true` by `W.dec_iff`, and the completeness walk decides a check by
+`DecOptCompleteAll`. The fuelled checker keeps its own `checkSound` and `complete`; it has no `instComplete`,
+since its instance is not the one in force, and `#specimen_audit` does not require one.
+
 A total program still picks its rules with a weighted `backtrack`, but it has no size to pass to the
 weight function or to `specimen.weightModifier`. Each rule is weighted at the fixed size
 `specimen.totalWeightSize` (default 10): recursive rules at that size, base rules at 0. Weights are

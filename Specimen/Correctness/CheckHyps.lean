@@ -60,6 +60,18 @@ theorem decOpt_decidable_ok_true {P : Prop} [Decidable P] {n : Nat}
     (h : @DecOpt.decOpt P instDecOptOfDecidable n = .ok true) : P := by
   simp only [DecOpt.decOpt, Except.ok.injEq, decide_eq_true_eq] at h; exact h
 
+/-- A total checker's verdict `ok true` (`DecOpt.ofTotal`), at any fuel, holds only of what it decides. -/
+theorem ofTotal_ok_true {P : Prop} {b : Bool} {h : b = true ↔ P} {n : Nat}
+    (hd : @DecOpt.decOpt P (DecOpt.ofTotal b h) n = .ok true) : P :=
+  h.1 (Except.ok.inj (show (Except.ok b : Except GenError Bool) = .ok true from hd))
+
+/-- A total checker's verdict `ok false`, at any fuel, refutes what it decides. -/
+theorem ofTotal_ok_false {P : Prop} {b : Bool} {h : b = true ↔ P} {n : Nat}
+    (hd : @DecOpt.decOpt P (DecOpt.ofTotal b h) n = .ok false) : ¬ P := fun hp => by
+  have hb : b = false := Except.ok.inj (show (Except.ok b : Except GenError Bool) = .ok false from hd)
+  have := h.2 hp
+  rw [hb] at this; cases this
+
 end DecOpt
 
 namespace Specimen.Correctness
@@ -99,24 +111,60 @@ partial def rejected (facts : Array Expr) (unfolds : Array (Name × Name)) (hN :
     run (← `(tactic| have $n:ident := not_test_of_ok_false $hId:ident))
     return
   if lhs.isAppOf ``DecOpt.decOpt then
-    try
-      let n := mkIdent (← mkFreshUserName `hnot).eraseMacroScopes
-      run (← `(tactic| have $n:ident := decOpt_decidable_ok_false $hId:ident))
-      return
-    catch _ =>
-      run (← `(tactic| simp only [DecOpt.decOpt] at $hId:ident))
-      rejected facts unfolds hN
+    -- a decided proposition, or one a total checker decides (`DecOpt.ofTotal`, by its law)
+    for lem in [``decOpt_decidable_ok_false, ``DecOpt.ofTotal_ok_false] do
+      try
+        let n := mkIdent (← mkFreshUserName `hnot).eraseMacroScopes
+        run (← `(tactic| have $n:ident := $(mkIdent lem):ident $hId:ident))
+        return
+      catch _ => pure ()
+    run (← `(tactic| simp only [DecOpt.decOpt] at $hId:ident))
+    rejected facts unfolds hN
   let _ := facts; let _ := unfolds
 
 /-- The head of the hypothesis of each constant fact (`headOf` its last premise), computed once. -/
 initialize factHeadCache : IO.Ref (Std.HashMap Name (Option Name)) ← IO.mkRef {}
 
+/-- The hypotheses `h : W.dec ins = true` of a total checker's verdict, as `R ins`, by its law
+`W.dec_iff`. A `match` on `DecOpt.decOpt (R ins) n`, whose instance runs the total worker (`DecOpt.ofTotal`),
+is split by `walk` after the instance is unfolded to `.ok (W.dec ins)`, so it leaves this, not `decOpt … =
+.ok true`. -/
+def readTotalVerdicts : TacticM Unit := do
+  let env ← getEnv
+  -- one at a time: each read changes the goal, so the next is found in its context
+  let readOne : TacticM Bool := withMainContext do
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let t ← instantiateMVars d.type
+      let some (_, lhs, rhs) := t.eq? | continue
+      unless rhs.isConstOf ``Bool.true do continue
+      let some c := lhs.getAppFn.constName? | continue
+      let lawN := c.getPrefix ++ `dec_iff
+      unless c.getString! == "dec" && env.contains lawN do continue
+      let saved ← saveState
+      try
+        let law ← mkConstWithFreshMVarLevels lawN
+        let (xs, bis, body) ← forallMetaTelescopeReducing (← inferType law)
+        unless ← isDefEq (body.getArg! 0) t do throwError "no"
+        for (x, bi) in xs.zip bis do
+          if bi.isInstImplicit && !(← x.mvarId!.isAssigned) then
+            x.mvarId!.assign (← synthInstance (← instantiateMVars (← inferType x)))
+        let pf ← mkAppM ``Iff.mp #[← instantiateMVars (mkAppN law xs), d.toExpr]
+        let (_, g') ← (← (← getMainGoal).assert (← mkFreshUserName `htotal) (← inferType pf) pf).intro1P
+        replaceMainGoal [← g'.clear d.fvarId]
+        return true
+      catch _ => saved.restore
+    return false
+  for _ in [:256] do
+    unless ← readOne do break
+
 /-- Break the hypotheses `h : X = .ok true` about a checker's run into what they establish: a branch of
 `checkerBacktrack`, each conjunct of `andOptList`, a `match` split, a decided proposition, and, through
 `facts` (the recursion's hypothesis and the callees' laws `W … = .ok true → R …`), the relation of a
 call. Leaves the established propositions as hypotheses, or closes the goal where a run cannot succeed. -/
-partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[]) : TacticM Unit :=
-    withMainContext do
+partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[]) : TacticM Unit := do
+  readTotalVerdicts
+  withMainContext do
   let some h ← (← getLCtx).findDeclRevM? fun d => do
       if d.isImplementationDetail then return none
       let t ← instantiateMVars d.type
@@ -183,13 +231,16 @@ partial def checkHyps (facts : Array Expr) (unfolds : Array (Name × Name) := #[
     again; return
   -- a decided proposition
   if lhs.isAppOf ``DecOpt.decOpt then
-    try
-      run (← `(tactic| replace $hId:ident := DecOpt.decOpt_decidable_ok_true $hId:ident))
-      again; return
-    catch _ =>
-      -- an instance: unfold it to what it runs
-      run (← `(tactic| simp only [DecOpt.decOpt] at $hId:ident))
-      again; return
+    -- a decided proposition, or one a total checker decides (`DecOpt.ofTotal`, by its law `W.dec_iff`)
+    for lem in [``DecOpt.decOpt_decidable_ok_true, ``DecOpt.ofTotal_ok_true] do
+      let saved ← saveState
+      try
+        run (← `(tactic| replace $hId:ident := $(mkIdent lem):ident $hId:ident))
+        again; return
+      catch _ => saved.restore
+    -- an instance: unfold it to what it runs
+    run (← `(tactic| simp only [DecOpt.decOpt] at $hId:ident))
+    again; return
   -- A search with an enumerator of the checker's own block: by the enumerator's `searchFinds` and a
   -- fact of its soundness at `SGen` (the induction hypothesis, in a block proved together), a
   -- witness of its relation, of which the rest of the run accepted.

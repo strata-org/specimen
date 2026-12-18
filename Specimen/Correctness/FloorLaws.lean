@@ -204,7 +204,10 @@ def guardProof? (c : Expr) : TacticM (Option Term) := do
 
 /-- A leaf of a floor's lower bound, `W.floor ins ≤ n`: some rule that applies costs at most `n`, given
 the floors of the calls the branch made and what its split drew. -/
-elab "floor_close_core" : tactic => withMainContext do
+elab "floor_close_core" : tactic => do
+  -- a check by a total checker, as `R ins`, for the guard proofs (`guardProof?`) to find
+  readTotalVerdicts
+  withMainContext do
   let g ← getMainGoal
   let ty ← whnfR (← instantiateMVars (← g.getType))
   unless ty.isAppOfArity ``LE.le 4 do throwError "floor_close: not a bound"

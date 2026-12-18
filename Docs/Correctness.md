@@ -135,6 +135,14 @@ proof is never wrong, only missing.
 | `w.instComplete` | its instance | `BacktrackGenForComplete` / `EnumForComplete` / `DecOptComplete` |
 | `w.searchHits` | enumerator's search | a value in the relation is found |
 
+**A checker with a total worker** (`specimen.preferTotal`, `Docs/Generator-config.md`) has the `DecOpt`
+instance that runs the total worker (`DecOpt.ofTotal`), not the fuelled one, so the laws the callers read
+are `w.dec_iff`'s: soundness is `DecOpt.ofTotal_ok_true` (`check_hyps` reads a hypothesis `w.dec ins = true`
+by `w.dec_iff`), refutation `DecOpt.ofTotal_ok_false`, completeness `DecOptCompleteAll` and
+`DecOptRefuteCompleteAll` (at every size, no bound). The checker's own `w.checkSound` and `w.complete` are
+still proved, about its fuelled worker; its `w.instComplete` is not, since that instance is not in force, and
+`#specimen_audit` does not require it. `#specimen_audit` reports how many checkers have the total instance.
+
 **What the laws say about the code that runs.** They are about the `SPMF` reading of the code only: each
 law is a theorem about the worker at Basalt's `SGen`. The code users sample from (`Plausible.Gen`, through
 `BasaltSampler`) and the code checkers search with (enumerators at `Finite`) is the same polymorphic

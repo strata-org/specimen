@@ -47,6 +47,8 @@ import SpecimenTest.Correctness.CompleteOfTest4
 import SpecimenTest.Correctness.EmitSoundTest
 import SpecimenTest.Correctness.EmitCompleteUnprovedTest
 import SpecimenTest.Correctness.DeferSound.ReplayAgain
+import SpecimenTest.Correctness.DeferSound.TotalCheckReplay
+import SpecimenTest.Correctness.TotalDecOptLawsTest
 import SpecimenTest.Correctness.EmitSoundUnprovedTest
 import SpecimenTest.Correctness.FloorCompleteTest
 import SpecimenTest.Correctness.FloorMergeTest

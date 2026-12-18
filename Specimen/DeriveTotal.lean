@@ -998,16 +998,25 @@ def iffCmd (m : Member) (x : MemberStx) : TermElabM (TSyntax `command) := do
       ⟨$mpId $ins* $kontId, fun ⟨$outs,*, hr, hk⟩ => $mprId $ins* $kontId $outs* hr hk⟩)
   else `(command| theorem $lawId:ident $bs* : $(x.call) ↔ $(x.rhs) := ⟨$mpId $ins*, $mprId $ins*⟩)
 
-/-- A member's instance: `Decidable` for a checker, `TotalFor` for an enumerator (of its outputs'
-    tuple when it has several). -/
-def instCmd (m : Member) (x : MemberStx) : TermElabM (TSyntax `command) := do
+/-- A member's instances: `Decidable` for a checker, `TotalFor` for an enumerator (of its outputs'
+    tuple when it has several).
+
+    Under `specimen.preferTotal` a checker also gets the `DecOpt` instance that runs the total worker,
+    `DecOpt.ofTotal`: the fuelled worker's own instance (`MakeConstrainedProducerInstance`) is then of
+    lower priority, so `DecOpt.decOpt (R ins) n` is `.ok (W.dec ins)` for every `n`. The laws of that
+    instance are `W.dec_iff`'s, read through `DecOpt.ofTotal` (`Specimen.Correctness`). -/
+def instCmd (m : Member) (x : MemberStx) : TermElabM (Array (TSyntax `command)) := do
   let lawId := mkIdent (lawName m.worker m.enum)
   let (w, rel, ins, args, outs, outTup) := (x.w, x.rel, x.ins, x.args, x.outs, x.outTup)
   let ibs := m.binders
   unless m.enum do
-    return ← `(command| instance $ibs:bracketedBinder* : Decidable (@$rel $args*) :=
+    let dec ← `(command| instance $ibs:bracketedBinder* : Decidable (@$rel $args*) :=
       decidable_of_iff _ ($lawId $ins*))
-  match m.outputs with
+    unless specimen.preferTotal.get (← getOptions) do return #[dec]
+    let decOpt ← `(command| instance $(mkIdent (Idents.totalDecOptInstName m.worker)):ident $ibs:bracketedBinder* :
+        DecOpt (@$rel $args*) := DecOpt.ofTotal _ ($lawId $ins*))
+    return #[dec, decOpt]
+  return #[← match m.outputs with
   | [(o, ty)] =>
     `(command| instance $ibs:bracketedBinder* :
         Specimen.TotalFor $ty (fun $(mkIdent o):ident => @$rel $args*) :=
@@ -1023,7 +1032,7 @@ def instCmd (m : Member) (x : MemberStx) : TermElabM (TSyntax `command) := do
     `(command| instance $ibs:bracketedBinder* :
         Specimen.TotalFor $(x.outTy) (fun $p:ident => @$rel $pargs*) :=
       ⟨$w $ins*, fun $kontId => ($lawId $ins* $kontId).trans
-         ⟨fun ⟨$outs,*, h₁, h₂⟩ => ⟨$outTup, h₁, h₂⟩, fun ⟨$outTup, h₁, h₂⟩ => ⟨$outs,*, h₁, h₂⟩⟩⟩)
+         ⟨fun ⟨$outs,*, h₁, h₂⟩ => ⟨$outTup, h₁, h₂⟩, fun ⟨$outTup, h₁, h₂⟩ => ⟨$outs,*, h₁, h₂⟩⟩⟩)]
 
 /-- A member's total worker under `cert`, and, given its proof, its (→) as a recursive theorem with
     the same measure. -/
@@ -1144,7 +1153,9 @@ structure MemberCmds where
   strong : Option StrongPart
   mpr : TSyntax `command
   iff : TSyntax `command
-  inst : TSyntax `command
+  /-- The instances: `Decidable` for a checker (and, under `specimen.preferTotal`, its `DecOpt` that runs
+      the total worker), `TotalFor` for an enumerator. -/
+  inst : Array (TSyntax `command)
   recMpr : RecMpr
 
 def memberCmds (env : Environment) (ms : Array Member) (f : Nat) (cert : SizeChange.Cert)
@@ -1192,7 +1203,7 @@ def blockCmds (env : Environment) (ms : Array Member) (cert : SizeChange.Cert)
   let defs := ((cs.zip ms).filter (·.2.enum) ++ (cs.zip ms).filter (!·.2.enum)).map (·.1.defn)
   let laws ← if strongCert cert then strongCmds ms (cs.filterMap (·.strong)) else block (cs.filterMap (·.mp))
   return { pre := (← block defs) ++ laws, mprs := ← block (cs.map (·.mpr)),
-           post := cs.map (·.iff) ++ cs.map (setInstanceVisibility ·.inst instKind), recs := cs.map (·.recMpr) }
+           post := cs.map (·.iff) ++ cs.flatMap (·.inst.map (setInstanceVisibility · instKind)), recs := cs.map (·.recMpr) }
 
 def constLevels (n : Name) : MetaM (List Level) :=
   return (← getConstInfo n).levelParams.map Level.param
