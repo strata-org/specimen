@@ -33,6 +33,7 @@ def decOptInstanceOf (prop : Expr) : MetaM (Name × Bool) := do
 /-! Without Basalt, at `specimen.fuel` -/
 namespace TotalDecOptTest.Plain
 
+set_option specimen.emitBasalt false
 set_option specimen.preferTotal false
 set_option specimen.fuel 3
 
@@ -82,6 +83,7 @@ end TotalDecOptTest.Fueled
 /-! Without Basalt: `specimen.fuel` no longer matters -/
 namespace TotalDecOptTest.PlainTotal
 
+set_option specimen.emitBasalt false
 set_option specimen.preferTotal true
 set_option specimen.fuel 3
 
@@ -137,6 +139,7 @@ end TotalDecOptTest.FueledTotal
     fuelled worker answers. -/
 namespace TotalDecOptTest.NoTotal
 
+set_option specimen.emitBasalt false
 set_option specimen.preferTotal true
 set_option specimen.emitTotal false
 set_option specimen.fuel 3
