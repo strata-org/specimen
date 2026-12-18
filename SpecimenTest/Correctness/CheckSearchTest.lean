@@ -5,8 +5,8 @@ import Specimen.Correctness.FloorOf
 /-! A derived checker that searches for a premise's witness with a derived enumerator: the
 enumerator's search law, the checker's soundness through it, and a generator's through that. -/
 
-namespace Specimen.Correctness.CheckSearchTest
-open Basalt Specimen.Correctness
+namespace CheckSearchTest
+open Basalt Specimen Specimen.Correctness
 
 inductive Between : Nat → Nat → Nat → Prop where
   | here : ∀ lo hi, lo ≤ hi → Between lo hi lo
@@ -38,4 +38,4 @@ open Lean Elab Command in
     for l in laws do
       unless env.contains (w ++ l) do throwError "{w} has no {l}"
 
-end Specimen.Correctness.CheckSearchTest
+end CheckSearchTest
