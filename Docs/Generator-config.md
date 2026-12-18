@@ -224,9 +224,12 @@ Note that the use of size to ensure termination (as a kind of "fuel") is not str
 
 ### Total programs: weights without a size
 
-With `specimen.emitTotal` (on by default), a checker or enumerator with a termination argument is also
-derived as a total program (`Specimen.TotalFor`), which takes no fuel and no size. With
-`specimen.preferTotal` (on by default), callers use it in place of the fuelled worker.
+With `specimen.emitTotal` (on by default), a checker, an enumerator or a generator with a termination
+argument is also derived as a total program (`Specimen.TotalFor`), which takes no fuel and no size. With
+`specimen.preferTotal` (on by default), callers use it in place of the fuelled worker: a derived
+generator draws the values of a premise from the premise's total program when it has one (hand-written
+`TotalFor` instances included), where it used to call the fuelled worker at a split of its size. So the
+distribution of such a draw no longer depends on the generator's size, only on the weights below.
 
 A total program still picks its rules with a weighted `backtrack`, but it has no size to pass to the
 weight function or to `specimen.weightModifier`. Each rule is weighted at the fixed size

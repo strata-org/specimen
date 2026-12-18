@@ -5,8 +5,8 @@ import Specimen.Correctness.CompleteOf
 
 /-! Derived floors with soundness, the floor's lower bound, and completeness, all emitted. -/
 
-namespace Specimen.Correctness.FloorCompleteTest
-open Basalt Specimen.Correctness
+namespace FloorCompleteTest
+open Basalt Specimen Specimen.Correctness
 
 inductive Ty where
   | nat
@@ -35,7 +35,11 @@ example (τ : Ty) (t : Tm) (h : HasTy t τ) :
     ∃ n, ∀ s l, n ≤ s → n ≤ l → Produces (BacktrackGenFor.gen (P := fun t => HasTy t τ) (G := SGen) s l) t :=
   BacktrackGenForComplete.complete t h
 
-#print axioms specimen_gen_Specimen_Correctness_FloorCompleteTest_HasTy_0__Specimen_Correctness_FloorCompleteTest_Specimen_Correctness_FloorCompleteTest.complete
-#print axioms specimen_gen_Specimen_Correctness_FloorCompleteTest_HasTy_0__Specimen_Correctness_FloorCompleteTest_Specimen_Correctness_FloorCompleteTest.floorSound
+/-- info: 'FloorCompleteTest.specimen_gen_FloorCompleteTest_HasTy_0__SpecimenTest_Correctness_FloorCompleteTest_FloorCompleteTest.complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms specimen_gen_FloorCompleteTest_HasTy_0__SpecimenTest_Correctness_FloorCompleteTest_FloorCompleteTest.complete
+/-- info: 'FloorCompleteTest.specimen_gen_FloorCompleteTest_HasTy_0__SpecimenTest_Correctness_FloorCompleteTest_FloorCompleteTest.floorSound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms specimen_gen_FloorCompleteTest_HasTy_0__SpecimenTest_Correctness_FloorCompleteTest_FloorCompleteTest.floorSound
 
-end Specimen.Correctness.FloorCompleteTest
+end FloorCompleteTest
