@@ -155,7 +155,16 @@ register_option specimen.splitFloors : String := {
 
 /-- Under `specimen.sizeSplit`, derive each generator worker's floor function `W.floor` from its
     schedules (`Specimen.DeriveFloors`) and guarantee each of a rule's calls to it its floor. Off by
-    default; a relation's `specimen.splitFloors` entry takes precedence. -/
+    default; a relation's `specimen.splitFloors` entry takes precedence.
+
+    A floor is a lower bound on the size at which the worker can succeed, not the least such size:
+    calls it cannot bound count `0`. Only generators get floors, not enumerators or checkers (they
+    divide the size). Three candidates are tried in turn: the refined floor (it reads a rule's leading
+    equations and depends only on the inputs that matter), the plain one, and `0` (with a warning). A
+    relation with a type parameter gets no floor (with a warning). Under `specimen.emitSound` each floor
+    is proved a lower bound as `W.floorSound`; without it the floors are not proved. Without
+    `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps` the option is an error, not a
+    no-op. -/
 register_option specimen.deriveFloors : Bool := {
   defValue := false
   descr := "under specimen.sizeSplit, derive each generator's floor function and use it in the split"

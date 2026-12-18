@@ -12,13 +12,13 @@ namespace Specimen.Correctness
 open Specimen.SizeSplit
 
 theorem minFloorAux_le : ∀ {cs : List (Option Nat)} {c : Nat}, some c ∈ cs →
-    ∃ m, minFloor.minFloorAux cs = some m ∧ m ≤ c
+    ∃ m, minFloorAux cs = some m ∧ m ≤ c
   | [], _, h => by simp at h
   | none :: cs, c, h => by
     simp only [List.mem_cons, reduceCtorEq, false_or] at h
-    simpa [minFloor.minFloorAux] using minFloorAux_le h
+    simpa [minFloorAux] using minFloorAux_le h
   | some d :: cs, c, h => by
-    simp only [minFloor.minFloorAux]
+    simp only [minFloorAux]
     rcases List.mem_cons.mp h with h | h
     · cases h; split <;> simp_all
     · obtain ⟨m, hm, hle⟩ := minFloorAux_le h
@@ -26,17 +26,8 @@ theorem minFloorAux_le : ∀ {cs : List (Option Nat)} {c : Nat}, some c ∈ cs �
 
 /-- **A rule's cost bounds the floor**: the floor is the least cost of the rules that apply. -/
 theorem minFloor_le {cs : List (Option Nat)} {c : Nat} (h : some c ∈ cs) : minFloor cs ≤ c := by
-  induction cs with
-  | nil => simp at h
-  | cons d cs ih =>
-    rcases d with _ | d
-    · simp only [List.mem_cons, reduceCtorEq, false_or] at h
-      exact ih h
-    · simp only [minFloor]
-      rcases List.mem_cons.mp h with h | h
-      · cases h; split <;> simp_all
-      · obtain ⟨m, hm, hle⟩ := minFloorAux_le h
-        simp only [hm]; omega
+  obtain ⟨m, hm, hle⟩ := minFloorAux_le h
+  simpa only [minFloor, hm, Option.getD_some] using hle
 
 end Specimen.Correctness
 

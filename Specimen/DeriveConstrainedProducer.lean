@@ -2879,6 +2879,14 @@ def emitSpecComponents
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do
   (resetDerivationCaches : IO Unit)
+  -- Floors are for the size split, and derived for Basalt generators: without either there are none.
+  if Lean.Option.get (← getOptions) specimen.deriveFloors then
+    unless Lean.Option.get (← getOptions) specimen.sizeSplit do
+      throwError "specimen.deriveFloors has no effect without specimen.sizeSplit: the floors are for the \
+        size split. Set specimen.sizeSplit, or turn specimen.deriveFloors off."
+    unless Lean.Option.get (← getOptions) specimen.emitBasalt do
+      throwError "specimen.deriveFloors has no effect without specimen.emitBasalt: only Basalt generators \
+        split their size. Set specimen.emitBasalt, or turn specimen.deriveFloors off."
   let attrKind ← liftMacroM (Lean.Elab.toAttributeKind stx[0])
   let specEntries := stx[2].getSepArgs
   withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
@@ -3627,6 +3635,9 @@ def elabDeriveMutual : CommandElab := fun stx => do
         if Lean.Option.get (← getOptions) specimen.emitComplete then
           throwError "specimen.emitComplete has no effect without specimen.autoDeriveDeps: the derivation \
             without it emits no laws. Set specimen.autoDeriveDeps, or turn specimen.emitComplete off."
+        if Lean.Option.get (← getOptions) specimen.deriveFloors then
+          throwError "specimen.deriveFloors has no effect without specimen.autoDeriveDeps: the derivation \
+            without it derives no floors. Set specimen.autoDeriveDeps, or turn specimen.deriveFloors off."
         let siblings := specMeta.toList
         let mut defCmds : Array (TSyntax `command) := #[]
         let mut instCmds : Array (TSyntax `command) := #[]

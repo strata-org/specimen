@@ -187,6 +187,20 @@ warning; `EmitSoundUnprovedTest` and `EmitCompleteUnprovedTest` pin both (and th
 STLC, regular expressions, a key-value store, polymorphic relations, …), all built by the test
 library (`lake test`).
 
+## Floors for the size split
+
+Under `specimen.sizeSplit`, a generator draws how a rule's size is shared among its recursive calls.
+`specimen.deriveFloors` also derives, for each generator worker `W`, a function `W.floor` of the call's
+inputs, and the split guarantees each call to `W` that much before sharing the rest. A floor is a lower
+bound on the size at which `W` can succeed, not the least such size: a call the derivation cannot bound
+counts `0`. Only generators get floors, not enumerators or checkers, which divide the size. Candidates are
+tried in turn: the refined floor (it reads a rule's leading equations and depends only on the inputs that
+matter), the plain one, and `0`, which comes with a warning. A relation with a type parameter gets no
+floor, also with a warning, and its split runs with floor `0`. Under `specimen.emitSound` each floor is
+proved a lower bound, `W.floorSound`; without it the floors are not proved. `specimen.deriveFloors`
+without `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps` is an error.
+`specimen.splitFloors` gives a floor by hand for a relation and takes precedence.
+
 ## Budgets, and why completeness is conditional
 
 Unconditional completeness is false by design: the emitted `size = 0` pool withholds every recursive
