@@ -5,6 +5,10 @@ import SpecimenTest.CommonDefinitions.FunctionCallInConclusion
 import Plausible.Attr
 import Specimen.Basalt
 
+-- This file tests what the single-relation commands themselves emit (the Plausible path, their own elaborators).
+set_option specimen.legacyDeriveCommands true
+set_option specimen.emitBasalt false
+
 /-! Tests for `derive_generator` on inductive relations with function calls in constructor conclusions. -/
 
 open Plausible

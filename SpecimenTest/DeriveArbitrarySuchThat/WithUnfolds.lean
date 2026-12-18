@@ -13,6 +13,10 @@ import Specimen.DeriveConstrainedProducer
 import Plausible.Attr
 import Specimen.Basalt
 
+-- This file tests what the single-relation commands themselves emit (the Plausible path, their own elaborators).
+set_option specimen.legacyDeriveCommands true
+set_option specimen.emitBasalt false
+
 structure TypeBox where
   ty : Type
 

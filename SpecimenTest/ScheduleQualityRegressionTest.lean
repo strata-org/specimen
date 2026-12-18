@@ -6,6 +6,9 @@ import SpecimenTest.DeriveArbitrarySuchThat.DeriveBSTGenerator
 import SpecimenTest.DeriveArbitrarySuchThat.DeriveSTLCGenerator
 import SpecimenTest.DeriveArbitrarySuchThat.DeriveRegExpMatchGenerator
 
+-- This file tests what the single-relation commands themselves emit (their own elaborators).
+set_option specimen.legacyDeriveCommands true
+
 /-!
 # Schedule Quality Regression Tests
 
