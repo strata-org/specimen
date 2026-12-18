@@ -75,8 +75,8 @@ def mkArbitraryHeader (indVal : InductiveVal) : TermElabM Header := do
   let binders := binders ++ (← mkArbitraryInstBinders ``Arbitrary indVal argNames)
   return { binders, argNames, targetNames := #[], targetType }
 
-/-- Constructor arg names and types, skipping type parameters. -/
-def getCtorArgs (indVal : InductiveVal) (ctorName : Name) : MetaM (Array (Name × Expr)) := do
+/-- Constructor arg names, types and binder infos, skipping type parameters. -/
+def getCtorArgs (indVal : InductiveVal) (ctorName : Name) : MetaM (Array (Name × Expr × BinderInfo)) := do
   let ctorInfo ← getConstInfoCtor ctorName
   forallTelescopeReducing ctorInfo.type fun args _ => do
     let mut result := #[]
@@ -85,7 +85,7 @@ def getCtorArgs (indVal : InductiveVal) (ctorName : Name) : MetaM (Array (Name �
       let arg := args[i]
       let argType ← arg.fvarId!.getType
       let argName ← Core.mkFreshUserName `a
-      result := result.push (argName, argType)
+      result := result.push (argName, argType, ← arg.fvarId!.getBinderInfo)
     return result
 
 /-- Creates the body of the generator (duplicated from Plausible since `mkBody` is module-private). -/
@@ -101,10 +101,20 @@ def mkBody (_header : Header) (inductiveVal : InductiveVal) (generatorType : TSy
 
   for ctorName in inductiveVal.ctors do
     let ctorIdent := mkIdent ctorName
-    let ctorArgNamesTypes ← getCtorArgs inductiveVal ctorName
+    let ctorFields ← getCtorArgs inductiveVal ctorName
+    -- An instance-implicit field is not drawn: the constructor's application finds it by instance
+    -- search, once the fields before it are drawn.
+    let ctorArgNamesTypes := (ctorFields.filter (·.2.2 != .instImplicit)).map fun (n, t, _) => (n, t)
     let (ctorArgNames, ctorArgTypes) := Array.unzip ctorArgNamesTypes
     let ctorArgIdents := Lean.mkIdent <$> ctorArgNames
     let ctorArgIdentsTypes := Array.zip ctorArgIdents ctorArgTypes
+    -- With a field that is not explicit, the constructor is applied by `@`: a placeholder for each
+    -- parameter, the drawn field for each field, and a placeholder for an instance-implicit one.
+    let ctorApp ← if ctorFields.all (·.2.2 == .default) then pure none else
+      let holes ← (List.range inductiveVal.numParams).toArray.mapM fun _ => `(_)
+      let fields ← ctorFields.mapM fun (n, _, bi) =>
+        if bi == .instImplicit then `(_) else pure (⟨(Lean.mkIdent n).raw⟩ : Term)
+      pure (some (holes ++ fields))
 
     if ctorArgNamesTypes.isEmpty then
       let pureGen ← `(($(Lean.mkIdent `pure) $ctorIdent))
@@ -123,7 +133,9 @@ def mkBody (_header : Header) (inductiveVal : InductiveVal) (generatorType : TSy
               else
                 `(doElem| let $freshIdent ← $(mkIdent ``Arbitrary.arbitrary):term)
             doElems := doElems.push bindExpr
-          let pureExpr ← `(doElem| return $ctorIdent $ctorArgIdents*)
+          let pureExpr ← match ctorApp with
+            | some args => `(doElem| return @$ctorIdent $args*)
+            | none => `(doElem| return $ctorIdent $ctorArgIdents*)
           doElems := doElems.push pureExpr
           let generatorBody ← `((do $[$doElems:doElem]*))
           pure (generatorBody, ctorIsRecursive))
