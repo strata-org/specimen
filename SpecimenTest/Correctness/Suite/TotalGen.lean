@@ -87,30 +87,44 @@ set_option specimen.emitSound true in
 set_option specimen.emitComplete true in
 derive_mutual generator (∃ n, Twice n)
 
+/-- The same relation under `specimen.preferTotal`: the generator draws from the hand-written
+    `TotalFor` itself. -/
+inductive Twice2 : Nat → Prop where
+  | mk (n : Nat) : Small n → Twice2 (n + n)
+
+set_option specimen.emitSound true in
+set_option specimen.emitComplete true in
+derive_mutual generator (∃ n, Twice2 n)
+
 end Suite.TotalGen
 
-/-! `Twice`'s and `SumOf`'s laws are axiom-clean, and `SumOf` draws its pair from the total producer. -/
+/-! The laws of `Twice`, `Twice2` and `SumOf` are axiom-clean. `SumOf` and `Twice2` draw from the total
+    producer (`TotalFor.run`), `Twice`, derived with `preferTotal false`, through the adapter. -/
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
-  let some (t, _) := env.constants.map₂.toList.find? fun (n, _) =>
-      (`Suite.TotalGen).isPrefixOf n && n.getString!.startsWith "specimen_gen_Suite_TotalGen_Twice"
-    | throwError "no Twice worker"
-  for l in [t ++ `sound, t ++ `complete] do
-    unless env.contains l do throwError "{l} not proved"
-    let axs ← Lean.collectAxioms l
-    unless axs.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice]) do throwError "{l} depends on {axs}"
-  let some (n, _) := env.constants.map₂.toList.find? fun (n, _) =>
-      (`Suite.TotalGen).isPrefixOf n && n.getString!.startsWith "specimen_gen_Suite_TotalGen_SumOf_1"
-    | throwError "no SumOf worker"
-  let uses (c : Name) : Bool := match env.find? c with
-    | some ci => (ci.value?.bind (·.find? (·.isConstOf ``Specimen.TotalFor.run))).isSome
-    | none => false
-  unless uses n || uses (n ++ `_f) do
-    throwError "SumOf's generator does not draw its pair from the total producer"
-  for t in [n ++ `sound, n ++ `complete] do
-    let axs ← Lean.collectAxioms t
-    unless axs.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice]) do throwError "{t} depends on {axs}"
+  let worker (rel : String) : CommandElabM Name := do
+    let some (t, _) := env.constants.map₂.toList.find? fun (n, _) =>
+        (`Suite.TotalGen).isPrefixOf n && n.getString!.startsWith s!"specimen_gen_Suite_TotalGen_{rel}_"
+      | throwError "no {rel} worker"
+    return t
+  let mentions (c : Name) (what : Name) : Bool :=
+    [c, c ++ `_f].any fun c => match env.find? c with
+      | some ci => (ci.value?.bind (·.find? (·.isConstOf what))).isSome
+      | none => false
+  for rel in ["Twice", "Twice2", "SumOf"] do
+    let n ← worker rel
+    for l in [n ++ `sound, n ++ `complete] do
+      unless env.contains l do throwError "{l} not proved"
+      let axs ← Lean.collectAxioms l
+      unless axs.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice]) do throwError "{l} depends on {axs}"
+    let total := mentions n ``Specimen.TotalFor.run
+    let adapter := mentions n `Specimen.Correctness.instBacktrackGenForOfTotal
+    if rel == "Twice" then
+      unless adapter do throwError "Twice's generator does not call the adapter"
+      if total then throwError "Twice's generator draws from the total producer under preferTotal false"
+    else
+      unless total do throwError "{rel}'s generator does not draw from the total producer"
 
 /-! The generator draws `Var`'s variable from `lookup`'s total producer, and its floor
     reads whether one has the type: a `Fun` type in an empty context costs an abstraction. -/
@@ -129,3 +143,38 @@ run_cmd do
   let fl := mkIdent (n ++ `floor)
   elabCommand (← `(command| #guard ($fl [] (Suite.TotalGen.type.Fun .Nat .Nat),
     $fl [.Fun .Nat .Nat] (Suite.TotalGen.type.Fun .Nat .Nat)) == (1, 0)))
+
+/-! A seeded run of generators that draw from total programs, at the sampler: they succeed at the sizes
+    they should (`typing` needs size 1 for a `Fun`'s abstraction), and what they draw is valid. The
+    proofs say nothing about the success rate, which the weights (at the fixed size
+    `specimen.totalWeightSize`) set. -/
+open Suite.TotalGen Specimen Plausible in
+/-- Draws of a generator at one monad, for sizes 0 to 7 and seeds 0 to 24: (size, the drawn value). -/
+def draws {α : Type} (gen : Nat → Plausible.Gen α) : IO (List (Nat × α)) := do
+  let mut out := []
+  for size in [0:8] do
+    for seed in [0:25] do
+      for x in (← Gen.sampleWithSeed 1 (fun _ => gen size) size seed).toList do
+        if let some v := x then out := out ++ [(size, v)]
+  return out
+
+open Suite.TotalGen Specimen in
+/-- info: true -/
+#guard_msgs in
+#eval show IO Bool from do
+  let ds ← draws fun size => BasaltSampler.toPlausibleGen
+    (BacktrackGenFor.gen (G := BasaltSampler) (P := fun e => typing [] e (.Fun .Nat .Nat)) size size)
+  -- every draw is a term of the type, and from size 1 on all succeed
+  let valid := ds.all fun (_, e) => match DecOpt.decOpt (typing [] e (.Fun .Nat .Nat)) 20 with
+    | .ok true => true | _ => false
+  return valid && ds.length ≥ 150 && (ds.filter (·.1 == 0)).isEmpty
+
+open Suite.TotalGen Specimen in
+/-- info: true -/
+#guard_msgs in
+#eval show IO Bool from do
+  let ds ← draws fun size => BasaltSampler.toPlausibleGen
+    (BacktrackGenFor.gen (G := BasaltSampler) (P := fun n => SumOf ⟨[(1, 2), (3, 4)]⟩ n) size size)
+  -- `Entry` has two entries, of sums 3 and 7: both drawn
+  let sums := ds.map (·.2)
+  return ds.length == 200 && sums.contains 3 && sums.contains 7 && sums.all fun x => x == 3 || x == 7

@@ -5,8 +5,8 @@ import Specimen.Correctness.FloorOf
 /-! A derived generator whose rules check premises with derived checkers: the checkers' soundness
 (`checkSound`), and the generator's soundness through it. -/
 
-namespace Specimen.Correctness.CheckSoundTest
-open Basalt Specimen.Correctness
+namespace CheckSoundTest
+open Basalt Specimen Specimen.Correctness
 
 inductive Ty where | a | b | c
 deriving DecidableEq, Repr
@@ -45,4 +45,4 @@ open Lean Elab Command in
     for l in laws do
       unless env.contains (w ++ l) do throwError "{w} has no {l}"
 
-end Specimen.Correctness.CheckSoundTest
+end CheckSoundTest
