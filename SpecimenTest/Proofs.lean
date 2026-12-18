@@ -38,21 +38,24 @@ import Specimen.Correctness.WalkSGenSelf
 -- Proofs derive_mutual emits (`specimen.emitSound`, `specimen.emitComplete`): the commands' tests (the
 -- suite of relations derived with every law proved, `SpecimenTest.Correctness.Suite`, is built
 -- module by module, `lakefile.toml`)
-import Specimen.Correctness.CheckNegTest
-import Specimen.Correctness.CheckSearchTest
-import Specimen.Correctness.CheckSoundTest
-import Specimen.Correctness.CompleteOfTest
-import Specimen.Correctness.CompleteOfTest2
-import Specimen.Correctness.CompleteOfTest4
-import Specimen.Correctness.EmitSoundTest
+import SpecimenTest.Correctness.CheckNegTest
+import SpecimenTest.Correctness.CheckSearchTest
+import SpecimenTest.Correctness.CheckSoundTest
+import SpecimenTest.Correctness.CompleteOfTest
+import SpecimenTest.Correctness.CompleteOfTest2
+import SpecimenTest.Correctness.CompleteOfTest4
+import SpecimenTest.Correctness.EmitSoundTest
+import SpecimenTest.Correctness.EmitCompleteUnprovedTest
+import SpecimenTest.Correctness.DeferSound.ReplayAgain
+import SpecimenTest.Correctness.EmitSoundUnprovedTest
 import Specimen.Correctness.FloorCompleteTest
 import Specimen.Correctness.FloorMergeTest
 import Specimen.Correctness.FloorOfMutualTest
 import Specimen.Correctness.FloorOfTest
 import Specimen.Correctness.FloorProofs
 import Specimen.Correctness.FloorTest
-import Specimen.Correctness.SearchFindsTest
-import Specimen.Correctness.SearchPolyTest
-import Specimen.Correctness.SizeSplitTest
-import Specimen.Correctness.SoundDecideTest
-import Specimen.Correctness.SoundPolyTest
+import SpecimenTest.Correctness.SearchFindsTest
+import SpecimenTest.Correctness.SearchPolyTest
+import SpecimenTest.Correctness.SizeSplitTest
+import SpecimenTest.Correctness.SoundDecideTest
+import SpecimenTest.Correctness.SoundPolyTest

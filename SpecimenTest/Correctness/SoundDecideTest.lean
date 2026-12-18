@@ -5,8 +5,8 @@ import Specimen.Correctness.CheckSoundOf
 
 /-! Soundness where the generator checks an input against a pattern variable by `decide`. -/
 
-namespace Specimen.Correctness.SoundDecideTest
-open Basalt Specimen.Correctness
+namespace SoundDecideTest
+open Basalt Specimen Specimen.Correctness
 
 inductive Look : Nat → Nat → List (Nat × Nat) → Prop where
   | here : ∀ e a rest, Look e a ((e, a) :: rest)
@@ -18,6 +18,8 @@ set_option specimen.emitSound true
 
 derive_mutual generator (fun e l => ∃ a, Look e a l)
 
-#print axioms specimen_gen_Specimen_Correctness_SoundDecideTest_Look_1__Specimen_Correctness_SoundDecideTest_Specimen_Correctness_SoundDecideTest.sound
+/-- info: 'SoundDecideTest.specimen_gen_SoundDecideTest_Look_1__SpecimenTest_Correctness_SoundDecideTest_SoundDecideTest.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms specimen_gen_SoundDecideTest_Look_1__SpecimenTest_Correctness_SoundDecideTest_SoundDecideTest.sound
 
-end Specimen.Correctness.SoundDecideTest
+end SoundDecideTest

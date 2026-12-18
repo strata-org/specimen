@@ -135,6 +135,15 @@ proof is never wrong, only missing.
 | `w.instComplete` | its instance | `BacktrackGenForComplete` / `EnumForComplete` / `DecOptComplete` |
 | `w.searchHits` | enumerator's search | a value in the relation is found |
 
+**What the laws say about the code that runs.** They are about the `SPMF` reading of the code only: each
+law is a theorem about the worker at Basalt's `SGen`. The code users sample from (`Plausible.Gen`, through
+`BasaltSampler`) and the code checkers search with (enumerators at `Finite`) is the same polymorphic
+definition at other monads, but no theorem here carries a law to them. That a generator draws alike at
+`Sampler` and `BasaltSampler` rests on `Specimen.SamplerAgreement`'s per-operation lemmas and an argument
+by parametricity, and `SamplerAgreementTest` checks it on derived generators; `GenSupport` proves only the
+soundness direction for `Plausible.Gen` itself. A law proved here is a law of the `SPMF` reading, and a
+claim about sampled values or about a checker's verdict needs one of those links.
+
 `specimen.emitComplete` alone proves the generators; `specimen.completeAllSorts` adds the
 enumerators and checkers. A worker's laws assume the laws of what it calls: the derived workers'
 own, and for anything else an instance of the matching class (`ArbitrarySizedComplete α` for an
@@ -147,7 +156,10 @@ and `ArbitrarySizedHits` for a checker's search over a type). A missing one is r
 
 **Across files.** For a large derivation, `specimen.deferSound` and `specimen.deferComplete` record
 the components instead of proving them, and these commands, in files that import the derivation,
-prove them, so that Lake checks the files in parallel:
+prove them, so that Lake checks the files in parallel. A replay leaves out a worker whose law is already
+declared, so a file that replays after importing one that did declares nothing again
+(`SpecimenTest/Correctness/DeferSound`); a derivation deferred and never replayed has no laws, and nothing
+in a build says so:
 
 - `#specimen_prove_sound`: the soundness proofs.
 - `#specimen_prove_all_but [c, …]`: the enumerators' searches, and every component but those listed.
@@ -168,7 +180,8 @@ freely (a check's proposition or its negation, a `match` rewritten either way, a
 values); `specimen_complete_case` turns it on only for a case the plain search does not close, so a
 derivation that does not need it pays nothing.
 
-The tests are in `Specimen/Correctness/*Test.lean` (one feature each: `EmitSoundTest`, `CompleteOfTest*`,
+A law that is asked for and not proved fails the derivation, unless `specimen.warnUnprovedLaws` makes it a
+warning; `EmitSoundUnprovedTest` and `EmitCompleteUnprovedTest` pin both (and the completeness one, `specimen.admitFailedParts`). The tests are in `SpecimenTest/Correctness/*Test.lean` (one feature each: `EmitSoundTest`, `CompleteOfTest*`,
 `CheckSearchTest`, `SearchPolyTest`, `FloorCompleteTest`, …) and `SpecimenTest/Correctness/Suite`
 (relations derived in several modes with every law proved and audited: search trees, permutations,
 STLC, regular expressions, a key-value store, polymorphic relations, …), all built by the test
