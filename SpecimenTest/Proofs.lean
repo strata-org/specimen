@@ -40,9 +40,10 @@ import Specimen.Correctness.WalkSGenSelf
 import SpecimenTest.Correctness.CheckNegTest
 import SpecimenTest.Correctness.CheckSearchTest
 import SpecimenTest.Correctness.CheckSoundTest
-import Specimen.Correctness.CompleteOfTest
-import Specimen.Correctness.CompleteOfTest2
-import Specimen.Correctness.CompleteOfTest4
+import SpecimenTest.Correctness.CompleteOfTest
+import SpecimenTest.Correctness.CompleteOfTest2
+import SpecimenTest.Correctness.CompleteOfTest4
+import SpecimenTest.Correctness.EmitCompleteUnprovedTest
 import SpecimenTest.Correctness.EmitSoundTest
 import SpecimenTest.Correctness.EmitSoundUnprovedTest
 import SpecimenTest.Correctness.DeferSound.ReplayAgain
