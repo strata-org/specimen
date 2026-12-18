@@ -4,8 +4,8 @@ import Specimen.Correctness.CompleteOf
 
 /-! A mutual block. -/
 
-namespace Specimen.Correctness.CompleteOfTest4
-open Basalt Specimen.Correctness
+namespace CompleteOfTest4
+open Basalt Specimen Specimen.Correctness
 
 mutual
 inductive EvM : Nat → Prop where
@@ -25,4 +25,4 @@ example (n : Nat) (h : EvM n) :
     ∃ k, ∀ s l, k ≤ s → k ≤ l → Produces (BacktrackGenFor.gen (P := fun n => EvM n) (G := SGen) s l) n :=
   BacktrackGenForComplete.complete n h
 
-end Specimen.Correctness.CompleteOfTest4
+end CompleteOfTest4

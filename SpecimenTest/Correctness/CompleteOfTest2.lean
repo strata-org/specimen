@@ -4,8 +4,8 @@ import Specimen.Correctness.CompleteOf
 
 /-! A delegated premise and an unconstrained draw. -/
 
-namespace Specimen.Correctness.CompleteOfTest2
-open Basalt Specimen.Correctness
+namespace CompleteOfTest2
+open Basalt Specimen Specimen.Correctness
 
 inductive Lk : List Nat → Nat → Nat → Prop where
   | now : ∀ x xs, Lk (x :: xs) 0 x
@@ -32,6 +32,8 @@ example (Γ : List Nat) (t : Tm) (h : Ok Γ t) :
     ∃ n, ∀ s l, n ≤ s → n ≤ l → Produces (BacktrackGenFor.gen (P := fun t => Ok Γ t) (G := SGen) s l) t :=
   BacktrackGenForComplete.complete t h
 
-#print axioms specimen_gen_Specimen_Correctness_CompleteOfTest2_Ok_1__Specimen_Correctness_CompleteOfTest2_Specimen_Correctness_CompleteOfTest2.instComplete
+/-- info: 'CompleteOfTest2.specimen_gen_CompleteOfTest2_Ok_1__SpecimenTest_Correctness_CompleteOfTest2_CompleteOfTest2.instComplete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms specimen_gen_CompleteOfTest2_Ok_1__SpecimenTest_Correctness_CompleteOfTest2_CompleteOfTest2.instComplete
 
-end Specimen.Correctness.CompleteOfTest2
+end CompleteOfTest2

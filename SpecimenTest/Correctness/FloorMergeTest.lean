@@ -4,8 +4,8 @@ import Specimen.Correctness.FloorOf
 
 /-! Floors for an interleaving relation (the shape of Cedar's `CapMerge`). -/
 
-namespace Specimen.Correctness.FloorMergeTest
-open Basalt Specimen.Correctness
+namespace FloorMergeTest
+open Basalt Specimen Specimen.Correctness
 
 inductive Mrg : List (Nat × Nat) → List (Nat × Nat) → List (Nat × Nat) → Prop where
   | nil : Mrg [] [] []
@@ -21,4 +21,4 @@ set_option specimen.emitSound true
 
 derive_mutual generator (fun a b => ∃ c, Mrg a b c)
 
-end Specimen.Correctness.FloorMergeTest
+end FloorMergeTest
