@@ -25,9 +25,12 @@ leanOptions = { weak.specimen.warnDeprecated = false }
 
 [[lean_lib]]
 name = "Specimen"
-# `Specimen.Interp`, `Specimen.Basalt` and `Specimen.Enum` are opt-in, not imported by `Specimen`, so
-# they are roots of their own.
-roots = ["Specimen", "Specimen.Interp", "Specimen.Basalt", "Specimen.Enum"]
+# `Specimen.Interp`, `Specimen.Basalt`, `Specimen.Enum` and the proof tactics (`Specimen.Correctness.*`,
+# which the derived code's soundness and completeness proofs import) are opt-in, not imported by
+# `Specimen`, so they are roots of their own: in the library's shared object, a downstream build that
+# loads it runs them compiled.
+roots = ["Specimen", "Specimen.Interp", "Specimen.Basalt", "Specimen.Enum",
+  "Specimen.Correctness.CompleteOf", "Specimen.Correctness.FloorOf"]
 
 [[require]]
 name = "batteries"
