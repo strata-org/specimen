@@ -823,7 +823,8 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
       catch e =>
         timerLog s!"  searchHits {enums[0]!} FAIL {(← IO.monoMsNow) - t0} ms: {(← e.toMessageData.toString).take 1500}"
         logUnprovedLaw m!"specimen.emitComplete: the searches of {enums} not proved: {e.toMessageData}"
-  if gens.size > 1 then
+  -- (a single worker split across files, as a block of several is)
+  if gens.size > 1 || phase != .all then
     let t0 ← IO.monoMsNow
     try
       let facts ← completedRef.get
@@ -1230,7 +1231,25 @@ elab_rules : command
       let blocks := specimenDeferredExt.getState (← getEnv)
       let min := specimen.splitMinWorkers.get opts
       let todo ← pendingComponents
-      let large := todo.filter (blocks[·]!.size ≥ min) |>.toArray
+      -- A component with few workers whose code calls a large component's (directly, or through an instance
+      -- of it) needs that component's laws, which only the parts and their finish prove: it is split too.
+      let mut largeKs : List Nat := []
+      for k in todo do
+        if blocks[k]!.size ≥ min then largeKs := largeKs ++ [k]; continue
+        if largeKs.isEmpty then continue
+        let lw : Array Name := largeKs.toArray.flatMap fun j => (blocks[j]!).map (·.1)
+        let isLarge (c : Name) : Bool := lw.any fun w => w == c || w.isPrefixOf c
+        let env ← getEnv
+        let used ← liftTermElabM (workersUsedConstants ((blocks[k]!).map (·.1)))
+        let calls := used.toList.any fun c =>
+          isLarge c || (match env.find? c with
+            | some ci => (ci.value? (allowOpaque := true)).any fun v => v.getUsedConstants.any isLarge
+            | none => false)
+        if calls then largeKs := largeKs ++ [k]
+      let large := largeKs.toArray
+      if (← IO.getEnv "SPECIMEN_SETUP_DEBUG").isSome then
+        for k in todo do
+          timerLog s!"  SETUP comp {k} size {blocks[k]!.size} large {large.contains k} first {(blocks[k]!)[0]!.1} all {(blocks[k]!).map (·.1)}"
       proveSearches todo
       for k in todo do
         deferredFacts k

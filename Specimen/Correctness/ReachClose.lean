@@ -79,7 +79,7 @@ macro_rules
       (try simp only [nat_div_eq_hdiv, sizeAt_canon_last, sizeAt_canon_lt, Nat.lt_irrefl, Nat.zero_lt_succ,
         Nat.one_mul, Nat.zero_mul, Nat.sub_zero, List.zipWith_cons_cons, List.zipWith_nil_left,
         List.sum_cons, List.sum_nil, Nat.add_zero, fillParts, fill, Specimen.SizeSplit.sizeAt,
-        List.getD_cons_zero, List.getD_cons_succ] at *) <;>
+        List.getD_cons_zero, List.getD_cons_succ, id_eq] at *) <;>
       first
         | omega
         | (have := Nat.div_mul_le_self ‹Nat› 2; omega)
@@ -584,6 +584,18 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
         return some d
     if let some d ← firstOf [
         (do g.refl; pure []),
+        -- a `match` on what the choices have fixed (a rewritten premise's `vt = id v`, searched, then
+        -- matched): reduced, so that the search under it is made
+        (do
+          let lhs0 := (← whnfR (← instantiateMVars (← g.getType))).getArg! 1
+          let some m ← matchMatcherApp? lhs0 | throwError "no"
+          unless m.discrs.all (fun d => !d.hasExprMVar && !d.hasLooseBVars) do throwError "no"
+          let r ← Lean.Elab.Tactic.run g (evalTactic (← `(tactic| dsimp only [id_eq])))
+          match r with
+          | [g'] =>
+            if (← instantiateMVars (← g'.getType)) != (← instantiateMVars (← g.getType)) then pure [g']
+            else throwError "no"
+          | _ => pure r),
         -- an equation the case has as a premise (`isCedarIdent a = true`, which a hand-written
         -- generator's completeness asks for), once it has nothing left to choose
         (do if hasMV then throwError "witnesses to choose" else g.assumption; pure []),
@@ -725,6 +737,17 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
       unless ty.isAppOfArity ``Eq 3 do return none
       return (ty.getArg! 1).getAppFn.constName?
     let some head ← accHead (← g.getType) | return none
+    -- A search for a witness of a predicate the choices have not fixed yet (a pair component an earlier
+    -- search's premise fixes, as in a rewritten premise's `a = id v`) waits for them: its instance law
+    -- cannot be found at a metavariable.
+    if head == ``Specimen.CheckerSearch.search && hasMV && !waiting.contains g &&
+        rest.any (!waiting.contains ·) then
+      let ty ← whnfR (← instantiateMVars (← g.getType))
+      let search := ty.getArg! 1
+      let pred? := search.getAppArgs.find? (·.isLambda)
+      if let some p := pred? then
+        if (← instantiateMVars p).hasExprMVar then
+          return ← reachSolve ctr headCache facts (rest ++ [g]) deferred (depth + 1) (g :: waiting)
     let mut cands : Array (TacticM (List MVarId)) := #[]
     -- a search's continuation `andOptList [...] = .ok true`, split into its checks
     let splitConj (gs : List MVarId) : TacticM (List MVarId) := gs.flatMapM fun g' => do
@@ -943,7 +966,10 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
         cands := cands.push (do
           let some pf ← tacProve neg | throwError "no"
           useProof lem pf)
-    firstOf cands.toList
+    let r ← firstOf cands.toList
+    if r.isNone && (← IO.getEnv "SPECIMEN_REACH_FAILS").isSome then
+      timerLog s!"  CHECKFAIL INST {← ppExpr dec}\n  CHECKFAIL {(← Meta.ppGoal g).pretty.take 6000}"
+    return r
   | _ =>
     -- A call's bound on its part of a floored split: the part is at least the call's need, which
     -- this fixes.
@@ -971,7 +997,13 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
     if ← deferredBound? g then
       return ← attempt (pure []) (g :: deferred)
 
-    if hasMV then
+    -- A `match` on a discriminant the choices have fixed reduces whatever else is still to choose in its
+    -- alternatives (a rule's `match id x.1 with | .set t => …`, after `x` was made by an earlier call).
+    let matchReady ← do
+      match ← matchMatcherApp? (← instantiateMVars (← g.getType)) with
+      | some m => pure (m.discrs.all fun d => !d.hasExprMVar && !d.hasLooseBVars)
+      | none => pure false
+    if hasMV && !matchReady then
       -- A premise a call needs, from a hypothesis, which fixes what it is about.
       let lctx ← getLCtx
       -- only the hypotheses about the same relation: unifying the rest fails, after a state saved
@@ -1037,7 +1069,7 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
               g ← g.replaceTargetEq rw.eNew rw.eqProof
               break
             catch _ => pure ()
-        let r ← try Lean.Elab.Tactic.run g (evalTactic (← `(tactic| dsimp only))) catch _ => pure [g]
+        let r ← try Lean.Elab.Tactic.run g (evalTactic (← `(tactic| dsimp only [id_eq]))) catch _ => pure [g]
         if let [g'] := r then
           if (← instantiateMVars (← g'.getType)) != ty then return [g']
         else if r.isEmpty then return []

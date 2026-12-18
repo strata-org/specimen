@@ -116,6 +116,26 @@ instance (priority := low) {P : α → Prop} [EnumFor α P] [EnumForComplete α 
     exact ⟨n, fun s l hs hl k hk =>
       search_yes (EnumForSearch.hits s l) (hn s l hs hl) hk⟩
 
+/-- A search that hits finds: the exhaustive search's answer is `yes`, so `toCheck` accepts. -/
+theorem search_yes_toCheck {g : SGen α} {x : Search α} (hh : SearchHits g x)
+    {k : α → Except Plausible.GenError Bool} {a : α} (ha : Produces g a) (hk : k a = .ok true) :
+    (x.run (Verdict.ofCheck ∘ k)).toCheck = .ok true := by
+  have hy : IsYes ((Verdict.ofCheck ∘ k) a) := by simp only [IsYes, Function.comp, hk]; rfl
+  rw [hh _ a ha hy]; rfl
+
+/-- The search for the value an equation names is complete: it is exhaustive (`Specimen.SearchExhaustive`),
+so its answer is `Verdict.toCheck`, where the generic instance above is about `toCheckBounded`. A
+rewritten premise's `a = id v` is searched this way (`specimen.fundep`). -/
+instance {α : Type} {val : α} : CheckerSearchComplete α (fun x => x = val) where
+  complete x hx := ⟨0, fun s l _ _ k hk => by
+    subst hx
+    exact search_yes_toCheck (SearchHits.pure x) (reach_enum_eqRight x s l) hk⟩
+
+instance {α : Type} {val : α} : CheckerSearchComplete α (fun x => val = x) where
+  complete x hx := ⟨0, fun s l _ _ k hk => by
+    subst hx
+    exact search_yes_toCheck (SearchHits.pure val) (reach_enum_eqLeft val s l) hk⟩
+
 /-- A checker's search with an enumerator of its own block (`Specimen.searchWorker`) accepts what the
 enumerator produces and the continuation accepts. -/
 theorem searchWorker_ok {g : SGen α} {x : Search α} (hh : SearchHits g x) {a : α}

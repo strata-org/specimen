@@ -254,4 +254,29 @@ instance [ArbitrarySizedHits α] :
 
 end EqPair
 
+
+/-! ## A value an equation names -/
+
+section EqVal
+
+theorem toCheck_ok_true {v : Verdict} (h : v.toCheck = .ok true) : v = .yes := by
+  cases v <;> first | rfl | cases h
+
+theorem eqRight_searchFinds {α : Type} (val : α) (s l : Nat) :
+    SearchFinds (EnumFor.enum (P := fun x => x = val) (G := Search) s l)
+      (EnumFor.enum (P := fun x => x = val) (G := SGen) s l) := by
+  show SearchFinds (pure val : Search α) (pure val)
+  walk
+
+/-- A checker's search for the value an equation names (`x = val`: what a rewritten premise's
+`a = id v` asks of its determined argument) accepts only if the rest of the check accepts it. -/
+@[specimen_sound] theorem eqRight_search_accepts {α : Type} {val : α} {s l : Nat}
+    {k : α → Except Plausible.GenError Bool}
+    (h : Specimen.CheckerSearch.search (P := fun x => x = val) s l k = .ok true) :
+    ∃ x, x = val ∧ k x = .ok true := by
+  obtain ⟨a, ha, hk⟩ := eqRight_searchFinds val s l _ (toCheck_ok_true h)
+  exact ⟨a, succ_enum_eqRight val s l a ha, ofCheck_yes hk⟩
+
+end EqVal
+
 end Specimen.Correctness
