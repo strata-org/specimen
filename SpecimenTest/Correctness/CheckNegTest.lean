@@ -4,8 +4,8 @@ import Specimen.Correctness.FloorOf
 
 /-! A derived checker with a negated decidable premise, and a generator that checks it. -/
 
-namespace Specimen.Correctness.CheckNegTest
-open Basalt Specimen.Correctness
+namespace CheckNegTest
+open Basalt Specimen Specimen.Correctness
 
 inductive Neq : Nat → Nat → Prop where
   | mk : ∀ a b, ¬ (a = b) → Neq a b
@@ -31,4 +31,4 @@ open Lean Elab Command in
       | .Theorem => []
     for l in laws do
       unless env.contains (w ++ l) do throwError "{w} has no {l}"
-end Specimen.Correctness.CheckNegTest
+end CheckNegTest

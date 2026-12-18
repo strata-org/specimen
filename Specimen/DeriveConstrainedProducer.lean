@@ -2626,12 +2626,22 @@ initialize specimenSoundCallsExt : SimplePersistentEnvExtension SoundCall (Array
     addEntryFn := fun s e => s.push e
     addImportedFn := fun as => as.foldl (· ++ ·) #[] }
 
-/-- Run a recorded soundness step, with the theorems proved so far. -/
+/-- Run a recorded soundness step, with the theorems proved so far. A worker whose law is already in the
+environment is left out, so replaying a derivation twice (a file that replays after importing one that
+did) declares nothing again; the search hook leaves out its own the same way. -/
 def runSoundCall (c : SoundCall) (soundNames : Array Name) : CommandElabM Unit := do
+  let env ← getEnv
   match c with
-  | .gens gs => if let some h ← specimenSoundHook.get then h gs soundNames
+  | .gens gs =>
+    let gs := gs.filter fun (w, _, _) => !env.contains (w ++ `sound)
+    unless gs.isEmpty do
+      if let some h ← specimenSoundHook.get then h gs soundNames
   | .search ens => if let some h ← specimenEnumSoundHook.get then h ens soundNames
-  | .check w cks => if let some h ← specimenCheckSoundHook.get then h w cks soundNames
+  | .check w cks =>
+    let w := w.filter fun (n, _, _) => !env.contains (n ++ `sound)
+    let cks := cks.filter fun (n, _) => !env.contains (n ++ `checkSound)
+    unless cks.isEmpty do
+      if let some h ← specimenCheckSoundHook.get then h w cks soundNames
 
 /-- The theorems a soundness step proves, those it did. -/
 def soundCallNames (c : SoundCall) (env : Environment) : Array Name :=
@@ -2669,6 +2679,9 @@ def emitSpecComponents
   if Lean.Option.get (← getOptions) specimen.emitSound && !basalt then
     throwError "specimen.emitSound has no effect without specimen.emitBasalt: the laws are about the \
       Basalt reading of the derived code. Set specimen.emitBasalt, or turn specimen.emitSound off."
+  if Lean.Option.get (← getOptions) specimen.emitComplete && !basalt then
+    throwError "specimen.emitComplete has no effect without specimen.emitBasalt: the laws are about the \
+      Basalt reading of the derived code. Set specimen.emitBasalt, or turn specimen.emitComplete off."
   let deferSound := Lean.Option.get (← getOptions) specimen.deferSound
   let dispatch (c : SoundCall) (names : Array Name) : CommandElabM Unit :=
     if deferSound then modifyEnv (specimenSoundCallsExt.addEntry · c) else runSoundCall c names
@@ -2748,7 +2761,7 @@ def emitSpecComponents
     for instCmd in instCmds do
       let c := setInstanceVisibility instCmd attrKind
       elabC (if nc then markNoncomputable c else c)
-    if sound.isSome && Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
+    if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
       timerLog s!"  defs {compMeta.toList.map (·.1.inductiveName)} ({defCmds.size}): {((← IO.monoNanosNow) - tDef) / 1000000} ms (defs {(tInst - tDef) / 1000000}, instances {((← IO.monoNanosNow) - tInst) / 1000000})"
   -- Proving in parallel, every definition first: adding one waits for the kernel to have checked every
   -- proof started before it, so definitions after a component's proofs would wait for them.
@@ -2772,16 +2785,15 @@ def emitSpecComponents
       compMeta.any (·.1.deriveSort == .Enumerator)
     -- A derived enumerator is a generator read at another monad: it is proved sound at `SGen` alike,
     -- apart from the generators, so that one that does not close cannot take them down with it.
-    if let some hook := sound then if !joint then
+    if sound.isSome && !joint then
       let ens ← (compMeta.filter fun (k, _) => k.deriveSort == .Enumerator).mapM fun (k, w) =>
         return (← declared w, k.inductiveName, k.outputIndices)
       let ens ← ens.filterM fun (w, _, _) => return !(← getEnv).contains (w ++ `sound)
       unless ens.isEmpty do
-        let _ := hook
         dispatch (.gens ens) soundNames
         for (w, _, _) in ens do
           if (← getEnv).contains (w ++ `sound) then soundNames := soundNames.push (w ++ `sound)
-    if let some hook := sound then
+    if sound.isSome then
       let gens ← (compMeta.filter fun (k, _) => k.deriveSort == .Generator).mapM fun (k, w) =>
         return (← declared w, k.inductiveName, k.outputIndices)
       let gens ← gens.filterM fun (w, _, _) => return !(← getEnv).contains (w ++ `sound)
@@ -2789,7 +2801,6 @@ def emitSpecComponents
         if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
           timerLog s!"▶ sound {gens.toList.map (·.2.1)} ({soundNames.size} facts)"
         let t0 ← IO.monoNanosNow
-        let _ := hook
         dispatch (.gens gens) soundNames
         if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
           let proved := (← getEnv).contains (gens[0]!.1 ++ `sound)
@@ -2797,12 +2808,11 @@ def emitSpecComponents
         for (w, _, _) in gens do
           if (← getEnv).contains (w ++ `sound) then soundNames := soundNames.push (w ++ `sound)
     if sound.isSome then
-      if let some hook ← specimenEnumSoundHook.get then
+      if (← specimenEnumSoundHook.get).isSome then
         let ens ← (compMeta.filter fun (k, _) => k.deriveSort == .Enumerator).mapM fun (_, w) => declared w
         let ens ← ens.filterM fun w => return !(← getEnv).contains (w ++ `searchFinds)
         unless ens.isEmpty do
           let t0 ← IO.monoNanosNow
-          let _ := hook
           dispatch (.search ens) soundNames
           if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
             let proved := (← getEnv).contains (ens[0]! ++ `searchFinds)
@@ -2813,7 +2823,7 @@ def emitSpecComponents
     -- The checkers, after the enumerators they search with; the generators of later components use
     -- their laws.
     if sound.isSome then
-      if let some hook ← specimenCheckSoundHook.get then
+      if (← specimenCheckSoundHook.get).isSome then
         let cks ← (compMeta.filter fun (k, _) => k.deriveSort == .Checker).mapM fun (k, w) =>
           return (← declared w, k.inductiveName)
         let cks ← cks.filterM fun (w, _) => return !(← getEnv).contains (w ++ `checkSound)
@@ -2824,7 +2834,6 @@ def emitSpecComponents
           else pure #[]
         unless cks.isEmpty do
           let t0 ← IO.monoNanosNow
-          let _ := hook
           dispatch (.check withEns cks) soundNames
           if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
             let proved := (← getEnv).contains (cks[0]!.1 ++ `checkSound)
@@ -2835,10 +2844,9 @@ def emitSpecComponents
             if (← getEnv).contains (w ++ `sound) then soundNames := soundNames.push (w ++ `sound)
           -- the enumerators' searches' soundness, which needed theirs
           if joint then
-            if let some eh ← specimenEnumSoundHook.get then
+            if (← specimenEnumSoundHook.get).isSome then
               let ens ← (compMeta.filter fun (k, _) => k.deriveSort == .Enumerator).mapM fun (_, w) => declared w
               let ens ← ens.filterM fun w => return !(← getEnv).contains (w ++ `searchSound)
-              let _ := eh
               unless ens.isEmpty do dispatch (.search ens) soundNames
               for w in ens do
                 if (← getEnv).contains (w ++ `searchSound) then soundNames := soundNames.push (w ++ `searchSound)
@@ -2871,6 +2879,14 @@ def emitSpecComponents
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do
   (resetDerivationCaches : IO Unit)
+  -- Floors are for the size split, and derived for Basalt generators: without either there are none.
+  if Lean.Option.get (← getOptions) specimen.deriveFloors then
+    unless Lean.Option.get (← getOptions) specimen.sizeSplit do
+      throwError "specimen.deriveFloors has no effect without specimen.sizeSplit: the floors are for the \
+        size split. Set specimen.sizeSplit, or turn specimen.deriveFloors off."
+    unless Lean.Option.get (← getOptions) specimen.emitBasalt do
+      throwError "specimen.deriveFloors has no effect without specimen.emitBasalt: only Basalt generators \
+        split their size. Set specimen.emitBasalt, or turn specimen.deriveFloors off."
   let attrKind ← liftMacroM (Lean.Elab.toAttributeKind stx[0])
   let specEntries := stx[2].getSepArgs
   withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
@@ -3616,6 +3632,12 @@ def elabDeriveMutual : CommandElab := fun stx => do
         if Lean.Option.get (← getOptions) specimen.emitSound then
           throwError "specimen.emitSound has no effect without specimen.autoDeriveDeps: the derivation \
             without it emits no laws. Set specimen.autoDeriveDeps, or turn specimen.emitSound off."
+        if Lean.Option.get (← getOptions) specimen.emitComplete then
+          throwError "specimen.emitComplete has no effect without specimen.autoDeriveDeps: the derivation \
+            without it emits no laws. Set specimen.autoDeriveDeps, or turn specimen.emitComplete off."
+        if Lean.Option.get (← getOptions) specimen.deriveFloors then
+          throwError "specimen.deriveFloors has no effect without specimen.autoDeriveDeps: the derivation \
+            without it derives no floors. Set specimen.autoDeriveDeps, or turn specimen.deriveFloors off."
         let siblings := specMeta.toList
         let mut defCmds : Array (TSyntax `command) := #[]
         let mut instCmds : Array (TSyntax `command) := #[]

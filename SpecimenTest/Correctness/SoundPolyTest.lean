@@ -5,8 +5,8 @@ import Specimen.Correctness.CheckSoundOf
 
 /-! Soundness for a relation with type parameters. -/
 
-namespace Specimen.Correctness.SoundPolyTest
-open Basalt Specimen.Correctness
+namespace SoundPolyTest
+open Basalt Specimen Specimen.Correctness
 
 inductive MC {α β : Type} : α → β → List (α × β) → Prop where
   | here : ∀ k v rest, MC k v ((k, v) :: rest)
@@ -18,6 +18,8 @@ set_option specimen.emitSound true
 
 derive_mutual generator (fun (k : Nat) (m : List (Nat × Bool)) => ∃ v, MC k v m)
 
-#print axioms specimen_gen_Specimen_Correctness_SoundPolyTest_MC_3__Specimen_Correctness_SoundPolyTest_Specimen_Correctness_SoundPolyTest.sound
+/-- info: 'SoundPolyTest.specimen_gen_SoundPolyTest_MC_3__SpecimenTest_Correctness_SoundPolyTest_SoundPolyTest.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms specimen_gen_SoundPolyTest_MC_3__SpecimenTest_Correctness_SoundPolyTest_SoundPolyTest.sound
 
-end Specimen.Correctness.SoundPolyTest
+end SoundPolyTest
