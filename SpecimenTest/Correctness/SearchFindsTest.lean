@@ -17,17 +17,19 @@ set_option specimen.richOutput false
 derive_mutual enumerator (fun lo hi => ∃ n, Between lo hi n)
 
 theorem between_searchFinds : ∀ (fuel iS sz lo hi : Nat),
-    SearchFinds (specimen_enum_SearchFindsTest_Between_2__Specimen_Correctness_SearchFindsTest_SearchFindsTest (G := Search) fuel iS sz lo hi) (specimen_enum_SearchFindsTest_Between_2__Specimen_Correctness_SearchFindsTest_SearchFindsTest (G := SGen) fuel iS sz lo hi) := by
+    SearchFinds (specimen_enum_SearchFindsTest_Between_2__SpecimenTest_Correctness_SearchFindsTest_SearchFindsTest (G := Search) fuel iS sz lo hi) (specimen_enum_SearchFindsTest_Between_2__SpecimenTest_Correctness_SearchFindsTest_SearchFindsTest (G := SGen) fuel iS sz lo hi) := by
   intro fuel
   induction fuel with
-  | zero => intro iS sz lo hi; unfold specimen_enum_SearchFindsTest_Between_2__Specimen_Correctness_SearchFindsTest_SearchFindsTest; walk
-  | succ fuel ih => intro iS sz lo hi; unfold specimen_enum_SearchFindsTest_Between_2__Specimen_Correctness_SearchFindsTest_SearchFindsTest; walk [ih]
+  | zero => intro iS sz lo hi; unfold specimen_enum_SearchFindsTest_Between_2__SpecimenTest_Correctness_SearchFindsTest_SearchFindsTest; walk
+  | succ fuel ih => intro iS sz lo hi; unfold specimen_enum_SearchFindsTest_Between_2__SpecimenTest_Correctness_SearchFindsTest_SearchFindsTest; walk [ih]
 
+/-- info: 'SearchFindsTest.between_searchFinds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
 #print axioms between_searchFinds
 
 end SearchFindsTest
 namespace SearchFindsTest
-#check @specimen_enum_SearchFindsTest_Between_2__Specimen_Correctness_SearchFindsTest_SearchFindsTest
+#check @specimen_enum_SearchFindsTest_Between_2__SpecimenTest_Correctness_SearchFindsTest_SearchFindsTest
 open Lean Elab Command in
 #eval show CommandElabM Unit from do
   for (n, c) in (← getEnv).constants.map₂.toList do

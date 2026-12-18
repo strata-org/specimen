@@ -2,9 +2,11 @@ import SpecimenTest.Correctness.Suite.Prelude
 
 /-! The tagged facts a soundness proof is given are those about producer instances its workers reach
 (`relevantTaggedFacts`). Here the hand-written instance reaches Basalt's built-in one through a helper
-definition, which the walk does not follow: the proof is first tried with those facts only, then, if it
-fails, with every tagged fact. Soundness must be proved either way (completeness, which this relation does not ask for here, has its own
-walk). -/
+definition, whose type is a producer class, so the walk follows it: `relevantTaggedFacts` includes the
+built-in instance's facts, and the proof is given them. (Soundness is also proved if the walk missed
+them, since the proof is then tried again with every tagged fact; the check of `relevantTaggedFacts`
+below is what notices the walk missing.) Completeness, which this relation does not ask for here, has
+its own walk. -/
 
 open Basalt Specimen.Correctness
 
@@ -43,6 +45,19 @@ derive_mutual generator (fun xs => ∃ ps, GLt xs ps), checker (fun xs ps => GLt
     if n.getPrefix == `Suite.FactFilterHelper && (n.getString!.splitOn "_GLt_").length > 1 then c.value? else none
   return !ws.isEmpty && ws.all fun v =>
     v.getUsedConstants.contains ``aliasLtGen || v.getUsedConstants.contains ``aliasLt
+
+-- The facts the filter keeps include those of the built-in instance the aliases reach through the
+-- helpers: it follows a helper definition between two producer instances.
+/-- info: true -/
+#guard_msgs in
+#eval show Lean.MetaM Bool from do
+  let env ← Lean.getEnv
+  let ws := (env.constants.map₂.toList.filterMap fun (n, _) =>
+    if n.getPrefix == `Suite.FactFilterHelper && (n.getString!.splitOn "_GLt_").length > 1 then some n else none).toArray
+  let relevant ← relevantTaggedFacts ws
+  let builtin ← (specimenSoundExt.getState env).toArray.filterM fun f => do
+    return (← factProducerInstances f).contains ``instBacktrackGenForNatLt
+  return !ws.isEmpty && !builtin.isEmpty && builtin.all relevant.contains
 
 #specimen_blocks
 set_option specimen.parallelProofs true
