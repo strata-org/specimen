@@ -240,9 +240,8 @@ def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
     let (ls, bound, smaller) := readLeads refined inputs steps known
     -- The calls the generator's split sizes: a call a total producer answers takes no size, and a rule
     -- with only such calls is drawn as a base rule, so it costs nothing at the floor either.
-    let gen := key.deriveSort == .Generator
     let sized ← steps.foldlM (init := 0) fun acc st => do
-      let free ← MExp.totalCallStep key.inductiveName gen st
+      let free ← MExp.totalCallStep key.inductiveName st
       return if !free && countSizeConsumingCalls key.inductiveName [st] == 1 then acc + 1 else acc
     let callOk (args : List ConstructorExpr) : Bool :=
       let relArgs := rel.filterMap fun j => args[j]?
