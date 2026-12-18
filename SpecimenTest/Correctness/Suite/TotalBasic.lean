@@ -306,3 +306,19 @@ run_cmd do
     let axs ← Lean.collectAxioms n
     unless axs.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice]) do
       throwError "{n} depends on {axs}"
+
+/-! Which modes got a total worker: exactly these. A mode that falls back, for any reason, drops out of
+    the list (`IsSquare` is not in it on purpose); the reports under `specimen.reportTotal` say why. -/
+open Lean Elab Command in
+run_cmd do
+  let env ← getEnv
+  let ts := (Specimen.totalWorkers env).filter (·.1.getPrefix.getPrefix == `Suite.TotalBasic)
+  let got := (ts.toList.map fun (_, i) =>
+    s!"{i.rel.componentsRev.head!} {i.outs} {if i.sort == .Enumerator then "enumerator" else "checker"}").mergeSort (· ≤ ·)
+  let expected := ["Both [] checker", "Compat [] checker", "CompatR [] checker", "Distinct [] checker",
+    "Entry [1, 2] enumerator", "Ev [] checker", "Good [] checker", "GoodAll [] checker", "Has [] checker",
+    "InsT [3] enumerator", "Lex2 [] checker", "Lookup [2] enumerator", "LookupU [3] enumerator",
+    "Mem [] checker", "MemU [] checker", "Merge [2] enumerator", "NotRed [0] enumerator", "Od [] checker",
+    "PosAt [] checker", "SomeBig [] checker", "Sorted [] checker", "SrtT [1] enumerator"]
+  unless got == expected do
+    throwError "the modes with a total worker changed:\n{got}\nexpected\n{expected}"
