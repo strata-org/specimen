@@ -208,6 +208,8 @@ import SpecimenTest.EmitSoundFlagsTest
 import SpecimenTest.FiniteTypeLimitTest
 -- a derived checker's `DecOpt` runs its fuelled worker, where `decide` runs the total one
 import SpecimenTest.TotalDecOptTest
+-- a check by a total checker is called directly, with no size and no slot of the split
+import SpecimenTest.TotalDirectCallTest
 import SpecimenTest.TotalFallbackClassTest
 
 -- The correctness development is built from `SpecimenTest.Proofs`: it imports Mathlib, whose

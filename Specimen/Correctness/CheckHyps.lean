@@ -126,8 +126,9 @@ partial def rejected (facts : Array Expr) (unfolds : Array (Name × Name)) (hN :
 initialize factHeadCache : IO.Ref (Std.HashMap Name (Option Name)) ← IO.mkRef {}
 
 /-- The hypotheses `h : W.dec ins = true` of a total checker's verdict, as `R ins`, by its law
-`W.dec_iff`. A `match` on `DecOpt.decOpt (R ins) n`, whose instance runs the total worker (`DecOpt.ofTotal`),
-is split by `walk` after the instance is unfolded to `.ok (W.dec ins)`, so it leaves this, not `decOpt … =
+`W.dec_iff`. A `match` on `DecOpt.decOpt (R ins) n` at the instance that runs the total worker
+(`DecOpt.ofTotal`), as hand-written code or a derivation without the direct call (`totalCallStep`) leaves it, is
+split by `walk` after the instance is unfolded to `.ok (W.dec ins)`, so it leaves this, not `decOpt … =
 .ok true`. -/
 def readTotalVerdicts : TacticM Unit := do
   let env ← getEnv

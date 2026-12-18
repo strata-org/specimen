@@ -234,8 +234,11 @@ distribution of such a draw no longer depends on the generator's size, only on t
 A checker is the other half. With `specimen.preferTotal`, a checker that has a total worker `W.dec` also has
 the `DecOpt` instance that runs it, `DecOpt.ofTotal`: `DecOpt.decOpt (R ins) n` is `.ok (W.dec ins)` at every
 fuel and size `n`, so it is never inconclusive, where the fuelled worker is inconclusive past its fuel. This
-is the instance a generator, an enumerator or a checker finds for a premise it checks through `DecOpt`, so the
-verdict a derived program acts on is the total one. The fuelled worker is still derived (its recursive calls
+is the instance anything outside the derived code finds for a `DecOpt` premise. The derived code itself does
+not go through it: a generator, an enumerator or a checker whose rule checks a premise that has a derived total
+checker calls it directly (`DecOpt.decOpt` at `instDecOptOfDecidable`, with no fuel or size), and the check
+takes no slot of the size split and does not divide the size the other calls get. A check of the generator's
+own relation in another mode used to take a slot that a total checker has no use for. The fuelled worker is still derived (its recursive calls
 inside its own block, and its laws), and its own `DecOpt` instance is declared with lower priority, so that
 nothing finds it where the total one exists. Without `specimen.preferTotal`, or for a checker with no total
 worker, nothing changes: `DecOpt` runs the fuelled worker.

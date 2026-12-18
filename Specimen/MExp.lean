@@ -8,6 +8,7 @@ import Batteries.Lean.Expr
 import Specimen.Schedules
 import Specimen.UnificationMonad
 import Specimen.Idents
+import Specimen.WorkerRegistry
 import Specimen.ModeProperty
 import Specimen.Utils
 
@@ -571,6 +572,25 @@ def totalPremise (v : Name) (hyp : HypothesisExpr) : TermElabM Bool := do
   unless occursOnce v hyp do return false
   Specimen.hasTotalInstanceAt { inductiveName := hyp.1, outputIndices := [i], deriveSort := .Enumerator } hyp.2
 
+/-- Under `specimen.preferTotal`, whether the check `hyp` has a derived total checker (`Decidable`). It is then
+    called directly, with no fuel and no size: `DecOpt.decOpt` at `instDecOptOfDecidable`, which runs the
+    total worker `W.dec`. -/
+def totalCheck (hyp : HypothesisExpr) : TermElabM Bool := do
+  unless Lean.Option.get (← getOptions) specimen.preferTotal do return false
+  unless Lean.Option.get (← getOptions) specimen.emitTotal do return false
+  -- a derived total worker's relation: a premise that merely has a `Decidable` instance (`a ≤ b`, a
+  -- hand-written checker's) keeps the check it had
+  unless (Specimen.totalWorkers (← getEnv)).any fun (_, i) => i.sort == .Checker && i.rel == hyp.1 do
+    return false
+  Specimen.hasTotalInstanceAt { inductiveName := hyp.1, outputIndices := [], deriveSort := .Checker } hyp.2
+
+/-- A step of a schedule that is called directly, with no fuel and no size, as `scheduleStepToMExp`
+    compiles it: a check by a total checker (`totalCheck`), in a generator, an enumerator or a checker.
+    Such a step takes no part of the size split, and does not divide the size the other calls get. -/
+def totalCallStep : ScheduleStep → TermElabM Bool
+  | .Check (.NonRec hyp) _ => totalCheck hyp
+  | _ => return false
+
 /-- Under `specimen.preferTotal`, for a premise `hyp` searched for several arguments `vs`: if it has a
     total producer of their tuple, returns the variables in argument order, the tuple's type, and
     `hyp` with each variable replaced by its projection out of the tuple variable `p`. -/
@@ -688,8 +708,8 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
         let search := .MApp .allowImplicit (.MConst (Name.mkStr2 "Specimen" "searchWorker")) [call]
         return .MBind .CheckerSearch search typedVars k
       pure $ .MBind monadSort call typedVars k
-  | .Check src polarity =>
-
+  | .Check src polarity => do
+    let total ← monadLift (totalCallStep step : TermElabM Bool)
     let checker :=
       match src with
       | Source.NonRec hypExpr =>
@@ -699,7 +719,11 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
       -- should share the budget rather than getting the full allocation meant for
       -- independent dependencies.
         let fuel := if hypExpr.1 == targetInductive then sizeExpr else defFuel
-        decOptChecker (hypothesisExprToMExp hypExpr) fuel
+        -- A total checker is called directly: its verdict needs no fuel, and the size is not spent.
+        if total then
+          .MApp .allExplicit (.MConst ``DecOpt.decOpt)
+            [hypothesisExprToMExp hypExpr, .MApp .allowImplicit (.MConst ``instDecOptOfDecidable) [], .MLit (.natVal 0)]
+        else decOptChecker (hypothesisExprToMExp hypExpr) fuel
       | Source.Rec f args | Source.MutRec f args =>
         recCall f fuelPrimeName sizeExpr args
 
@@ -749,7 +773,12 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   let (scheduleSteps, scheduleSort) := schedule
   -- Compute the size expression: split budget across all size-consuming calls
   -- (self-recursive, mutual, and non-recursive calls to the same inductive)
-  let numSizeCalls := Schedules.countSizeConsumingCalls targetInductive scheduleSteps
+  -- A check by a total checker is called directly, with no size (`totalCallStep`): it takes no part of
+  -- the split, and does not divide the size the other calls get.
+  let freeFlags ← scheduleSteps.mapM fun st => (monadLift (totalCallStep st) : CompileScheduleM Bool)
+  let consumingFlags := (scheduleSteps.zip freeFlags).map fun (st, free) =>
+    !free && Schedules.countSizeConsumingCalls targetInductive [st] == 1
+  let numSizeCalls := consumingFlags.count true
   let sizeExpr : MExp :=
     if numSizeCalls ≤ 1 then .MId sizePrimeName
     else .MApp .allExplicit (.MConst ``Nat.div) [.MId sizePrimeName, .MLit (.natVal numSizeCalls)]
@@ -758,16 +787,16 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
     Lean.Option.get (← getOptions) specimen.sizeSplit &&
     scheduleSort matches .ProducerSchedule .Generator _
   let partsName := `__sizes
-  let isSizeConsuming : ScheduleStep → Bool := fun step =>
-    Schedules.countSizeConsumingCalls targetInductive [step] == 1
+  let sizedSteps := (scheduleSteps.zip consumingFlags).filter (·.2) |>.map (·.1)
   let stepSizes : List MExp := Id.run do
     let mut i := 0
     let mut out := #[]
-    for step in scheduleSteps do
-      if budget && isSizeConsuming step then
+    for (_, consuming, free) in scheduleSteps.zip (consumingFlags.zip freeFlags) do
+      if budget && consuming then
         out := out.push (.MApp .allExplicit (.MConst (Name.mkStr3 "Specimen" "SizeSplit" "sizeAt"))
           [.MId partsName, .MLit (.natVal i)])
         i := i + 1
+      else if free then out := out.push (.MLit (.natVal 0))
       else out := out.push sizeExpr
     return out.toList
   -- Determine the *epilogue* of the schedule (i.e. what happens after we
@@ -809,7 +838,7 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   let ns ← getCurrNamespace
   let hasFloor (f : Name) : Bool := env.contains (f ++ `floor) || env.contains (ns ++ f ++ `floor)
   -- A floor can only read what is in scope when the split is drawn: not what a later step binds.
-  let firstSized := scheduleSteps.findIdx? isSizeConsuming
+  let firstSized := consumingFlags.findIdx? id
   let boundBy : ScheduleStep → List Name := fun
     | .Match _ _ p => patternVars p
     | .Unconstrained v _ _ => [v]
@@ -837,14 +866,14 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
       else .MLit (.natVal 0)
     | _, _ => .MLit (.natVal 0)
   let uniformFloor := Lean.Option.get (← getOptions) specimen.splitFloor
-  let anyFloor := floorFn?.isSome || (derived && (scheduleSteps.filter isSizeConsuming).any fun st =>
+  let anyFloor := floorFn?.isSome || (derived && sizedSteps.any fun st =>
     match st with
     | .Unconstrained _ (.Rec f _) _ | .SuchThat _ (.Rec f _) _
     | .Unconstrained _ (.MutRec f _) _ | .SuchThat _ (.MutRec f _) _ => hasFloor f
     | _ => false)
   let split : MExp :=
     if anyFloor then
-      let floors := (scheduleSteps.filter isSizeConsuming).map callFloor
+      let floors := sizedSteps.map callFloor
       let lst := floors.foldr (fun x acc => .MApp .allowImplicit (.MConst ``List.cons) [x, acc])
         (.MConst ``List.nil)
       .MApp .allowImplicit (.MConst (Name.mkStr3 "Specimen" "SizeSplit" "draw")) [lst, .MId sizePrimeName]
