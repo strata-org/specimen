@@ -35,17 +35,6 @@ set_option specimen.emitSound true
 set_option specimen.richOutput false
 
 /--
-error: ctor_leaf: no constructor of EmitSoundUnprovedTest.User closes
-f✝ : ℕ
-ih✝ :
-  ∀ (initSize size : ℕ),
-    succObs.spec
-      (specimen_gen_EmitSoundUnprovedTest_User_0__SpecimenTest_Correctness_EmitSoundUnprovedTest_EmitSoundUnprovedTest
-        f✝ initSize size)
-      fun v => User v
-initSize✝ size✝ a✝ : ℕ
-⊢ User a✝
----
 error: specimen.emitSound: EmitSoundUnprovedTest.specimen_gen_EmitSoundUnprovedTest_User_0__SpecimenTest_Correctness_EmitSoundUnprovedTest_EmitSoundUnprovedTest not proved sound: the proof did not close: a leaf was admitted
 -/
 #guard_msgs (error, drop info, whitespace := lax) in
@@ -53,20 +42,7 @@ derive_mutual generator (∃ n, User n)
 
 set_option specimen.warnUnprovedLaws true
 
--- The leaf the proof could not close still logs its own error (`all_goals` does, before the proof is
--- found to have a `sorry`); only the law's report is a warning.
 /--
-error: ctor_leaf: no constructor of EmitSoundUnprovedTest.UserW closes
-f✝ : ℕ
-ih✝ :
-  ∀ (initSize size : ℕ),
-    succObs.spec
-      (specimen_gen_EmitSoundUnprovedTest_UserW_0__SpecimenTest_Correctness_EmitSoundUnprovedTest_EmitSoundUnprovedTest
-        f✝ initSize size)
-      fun v => UserW v
-initSize✝ size✝ a✝ : ℕ
-⊢ UserW a✝
----
 warning: specimen.emitSound: EmitSoundUnprovedTest.specimen_gen_EmitSoundUnprovedTest_UserW_0__SpecimenTest_Correctness_EmitSoundUnprovedTest_EmitSoundUnprovedTest not proved sound: the proof did not close: a leaf was admitted
 -/
 #guard_msgs (error, warning, drop info, whitespace := lax) in
