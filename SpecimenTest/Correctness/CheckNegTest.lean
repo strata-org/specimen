@@ -3,20 +3,22 @@ import Specimen.Basalt
 import Specimen.Correctness.CheckSoundOf
 import Specimen.Correctness.EnumSoundOf
 
-/-! A derived enumerator over a relation with type parameters: its search laws. -/
+/-! A derived checker with a negated decidable premise, and a generator that checks it. -/
 
-namespace Specimen.Correctness.SearchPolyTest
-open Basalt Specimen.Correctness
+namespace CheckNegTest
+open Basalt Specimen Specimen.Correctness
 
-inductive MC {α β : Type} : α → β → List (α × β) → Prop where
-  | here : ∀ k v rest, MC k v ((k, v) :: rest)
-  | there : ∀ k v p rest, MC k v rest → MC k v (p :: rest)
+inductive Neq : Nat → Nat → Prop where
+  | mk : ∀ a b, ¬ (a = b) → Neq a b
+
+inductive Use : Nat → Nat → Bool → Prop where
+  | mk : ∀ a b, Neq a b → Use a b true
 
 set_option specimen.emitBasalt true
 set_option specimen.richOutput false
 set_option specimen.emitSound true
 
-derive_mutual enumerator (fun k l => ∃ v, MC k v l)
+derive_mutual generator (fun a b => ∃ t, Use a b t)
 
 -- Every worker this file derived has its soundness laws.
 open Lean Elab Command in
@@ -30,5 +32,4 @@ open Lean Elab Command in
       | .Theorem => []
     for l in laws do
       unless env.contains (w ++ l) do throwError "{w} has no {l}"
-
-end Specimen.Correctness.SearchPolyTest
+end CheckNegTest
