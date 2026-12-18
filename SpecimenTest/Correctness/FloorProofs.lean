@@ -1,30 +1,30 @@
-import Specimen.Correctness.FloorTest
+import SpecimenTest.Correctness.FloorTest
 import Specimen.Correctness.FloorLaws
 import Specimen.Correctness.SureLaws
 
 /-! The derived floors' generator succeeds from exactly `μ τ`. -/
 
-namespace Specimen.Correctness.FloorTest
+namespace FloorTest
 open Basalt Specimen.Correctness
 
-local notation "WF" => Floors.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Floors (G := SGen)
+local notation "WF" => Floors.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Floors (G := SGen)
 
 /-- **Never below the floor.** A success at size `n` has `μ τ ≤ n`. -/
 theorem floors_lower : ∀ (fuel iS n : Nat) (τ : Ty), succObs.spec (WF fuel iS n τ) (fun _ => μ τ ≤ n)
   | 0, _, _, _ => by
-    rw [Floors.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Floors.eq_1]
+    rw [Floors.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Floors.eq_1]
     walk
   | f + 1, iS, n, τ => by
     have ih := floors_lower f iS
-    rw [Floors.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Floors.eq_body]
-    delta Floors.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Floors.body
+    rw [Floors.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Floors.eq_body]
+    delta Floors.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Floors.body
     cases n <;> walk
     all_goals first
       | (simp only [μ]; omega)
       | (rename_i ps hl hs _ _ h₁ _ h₂
          match ps, hl with
          | [p₀, p₁], _ =>
-           simp only [SizeSplit.sizeAt, List.getD_cons_zero, List.getD_cons_succ, List.sum_cons,
+           simp only [Specimen.SizeSplit.sizeAt, List.getD_cons_zero, List.getD_cons_succ, List.sum_cons,
              List.sum_nil] at h₁ h₂ hs
            simp only [μ]; omega)
 
@@ -35,8 +35,8 @@ theorem floors_sure : ∀ (fuel iS n : Nat) (τ : Ty), μ τ ≤ n → n < fuel 
   | 0, _, _, _, _, hf => absurd hf (Nat.not_lt_zero _)
   | f + 1, iS, n, τ, hμ, hf => by
     have ih := floors_sure f iS
-    rw [Floors.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Floors.eq_body]
-    delta Floors.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Floors.body
+    rw [Floors.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Floors.eq_body]
+    delta Floors.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Floors.body
     cases n <;> cases τ <;> simp only [μ] at hμ <;> (try omega) <;>
       simp only [List.filterMap_cons, List.filterMap_nil, Bool.or_true, Bool.or_false, Bool.true_or,
         Bool.false_or, ↓reduceIte, reduceCtorEq]
@@ -61,7 +61,7 @@ theorem floors_sure : ∀ (fuel iS n : Nat) (τ : Ty), μ τ ≤ n → n < fuel 
         have hfl := hfl (by simp only [List.sum_cons, List.sum_nil]; omega)
         match ps, hl, hfl with
         | [p₀, p₁], _, .cons h₀ (.cons h₁ .nil) =>
-          simp only [SizeSplit.sizeAt, List.getD_cons_zero, List.getD_cons_succ]
+          simp only [Specimen.SizeSplit.sizeAt, List.getD_cons_zero, List.getD_cons_succ]
           simp only [List.sum_cons, List.sum_nil] at hsum
           exact sok_bind_one (ih _ _ h₀ (by omega)) fun _ =>
             sok_bind_one (ih _ _ h₁ (by omega)) fun _ => sok_pure _
@@ -78,26 +78,26 @@ theorem floors_zero_one (fuel iS n : Nat) (τ : Ty) (hf : n < fuel) :
 
 #print axioms floors_zero_one
 
-end Specimen.Correctness.FloorTest
+end FloorTest
 
-namespace Specimen.Correctness.FloorTest
+namespace FloorTest
 open Basalt Specimen.Correctness
 
-local notation "WD" => Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived (G := SGen)
+local notation "WD" => Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived (G := SGen)
 
 /-- **Never below the derived floor.** -/
 theorem derived_lower : ∀ (fuel iS n : Nat) (τ : Ty), succObs.spec (WD fuel iS n τ)
-    (fun _ => Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived.floor τ ≤ n)
+    (fun _ => Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived.floor τ ≤ n)
   | 0, _, _, _ => by
-    rw [Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived.eq_1]
+    rw [Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived.eq_1]
     walk
   | f + 1, iS, n, τ => by
     have ih := derived_lower f iS
-    rw [Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived.eq_body]
-    delta Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived.body
+    rw [Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived.eq_body]
+    delta Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived.body
     cases n <;> walk
     all_goals floor_close
 
 #print axioms derived_lower
 
-end Specimen.Correctness.FloorTest
+end FloorTest

@@ -98,19 +98,22 @@ partial def getComponentsOfArrowType (tyExpr : Expr) : MetaM (Array Expr) := do
   helper tyExpr #[]
 
 /-- Runs `k` with one local declaration per argument of the arrow type `tyExpr`, the `i`-th named
-    `names[i]` (for as many arguments as there are names). Declaring
+    `names[i]` (an error if there are fewer names than arguments). Declaring
     `names.zip (← getComponentsOfArrowType tyExpr)` instead gives a dependent argument (`x : α` after
     `α : Type`) a type that mentions a variable of `getComponentsOfArrowType`'s own, closed, scope
     rather than the earlier declaration, and instance search then fails on that unknown variable
     whenever one of the arguments is an instance (`[DecidableEq α]`): it consults every local
     instance's type. -/
-def withArrowTypeArgsDND [Monad n] [MonadControlT MetaM n] (tyExpr : Expr) (names : Array Name)
-    (k : Array Expr → n α) : n α :=
+def withArrowTypeArgsDND [Monad n] [MonadControlT MetaM n] [MonadExcept Exception n] (tyExpr : Expr)
+    (names : Array Name) (k : Array Expr → n α) : n α :=
   go names.toList tyExpr #[]
 where
   go : List Name → Expr → Array Expr → n α
     | name :: names, .forallE _ domain body _, fvars =>
       withLocalDeclD name domain fun fvar => go names (body.instantiate1 fvar) (fvars.push fvar)
+    -- an argument left without a name: the caller would get fewer variables than the type has arguments
+    | [], .forallE n .., _ =>
+      throw <| Exception.error .missing m!"withArrowTypeArgsDND: no name for the argument `{n}` of the type"
     | _, _, fvars => k fvars
 
 /-- Variant of `List.flatMap` where the function `f` expects two arguments:
