@@ -34,6 +34,7 @@ import SpecimenTest.DeriveArbitrarySuchThat.ForwardRefListGenerator
 -- Tests for `deriving Arbitrary`
 import SpecimenTest.DeriveArbitrary.DeriveTreeGenerator
 import SpecimenTest.DeriveArbitrary.DeriveSTLCTermTypeGenerators
+import SpecimenTest.DeriveArbitrary.DependentFieldTest
 import SpecimenTest.DeriveArbitrary.DeriveNKIValueGenerator
 import SpecimenTest.DeriveArbitrary.DeriveNKIBinopGenerator
 import SpecimenTest.DeriveArbitrary.DeriveRegExpGenerator
