@@ -337,4 +337,33 @@ def ruleCalls (env : Environment) (inputs types : List Name) (steps : List Sched
     | _ => pure ()
   return calls
 
+/-- A mode's calls to itself as call matrices over its inputs. `types` are the inputs that are type
+    parameters. -/
+def selfCalls (env : Environment) (sched : InductiveSchedule) (types : List Name) (depth : Nat := 2) :
+    List Call := Id.run do
+  let outs := sched.key.outputIndices
+  let inputs := (sched.argNames.zipIdx.filter fun (_, i) => !outs.contains i).map (·.1)
+  let mut out : List Call := []
+  for (_, (steps, _)) in sched.baseSchedules ++ sched.recSchedules do
+    -- drop the `MutRec`s: only calls to itself
+    let own := steps.filter fun
+      | .Check (.MutRec ..) _ | .SuchThat _ (.MutRec ..) _ | .Unconstrained _ (.MutRec ..) _ => false
+      | _ => true
+    for (_, args) in ruleCalls env inputs types own do
+      let mut mat : Array (Array (Option Entry)) := Array.replicate inputs.length (Array.replicate inputs.length none)
+      for (os, j) in args.zipIdx do
+        for (i, d, ident) in os do
+          if i < inputs.length && j < inputs.length then
+            let e : Entry := { weight := cap depth d, ident }
+            mat := mat.set! i (mat[i]!.set! j (some (match mat[i]![j]! with
+              | some e' => e'.best e
+              | none => e)))
+      out := { caller := 0, callee := 0, m := mat } :: out
+  return out
+
+/-- Whether a mode's recursion on itself, if any, terminates by size change. -/
+def selfTerminates (env : Environment) (sched : InductiveSchedule) (types : List Name) : Bool :=
+  let calls := selfCalls env sched types
+  calls.isEmpty || terminates 2 calls != some false
+
 end Specimen.SizeChange
