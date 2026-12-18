@@ -570,7 +570,8 @@ def timerLog (line : String) : IO Unit := do
   if let some path ← IO.getEnv "SPECIMEN_TIMER_LOG" then
     let h ← IO.FS.Handle.mk path .append
     -- `SPECIMEN_TIMER_STAMP`: each line's time (ms, monotonic), to lay a run's phases on a timeline
-    let stamp := if (← IO.getEnv "SPECIMEN_TIMER_STAMP").isSome then s!"@{← IO.monoMsNow} " else ""
+    let now ← IO.monoMsNow
+    let stamp := if (← IO.getEnv "SPECIMEN_TIMER_STAMP").isSome then s!"@{now} " else ""
     h.putStrLn (stamp ++ line)
     h.flush
 
