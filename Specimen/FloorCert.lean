@@ -28,6 +28,6 @@ elab "floor_cert " f:ident : tactic => withMainContext do
     evalTactic (← `(tactic| rw [$eqDef:ident $args*]))
     -- Named, not quoted: `minFloor` lives in Basalt, which is not imported here.
     let mf := mkIdent (Name.mkStr3 "Specimen" "SizeSplit" "minFloor")
-    let mfa := mkIdent (Name.mkStr4 "Specimen" "SizeSplit" "minFloor" "minFloorAux")
-    evalTactic (← `(tactic| try simp only [$mf:ident, $mfa:ident]))
+    let mfa := mkIdent (Name.mkStr3 "Specimen" "SizeSplit" "minFloorAux")
+    evalTactic (← `(tactic| try simp only [$mf:ident, $mfa:ident, Option.getD_some, Option.getD_none]))
   evalTactic (← `(tactic| ((try simp only [Nat.min_def]); repeat (first | omega | split))))
