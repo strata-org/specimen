@@ -187,6 +187,17 @@ Notes:
 - **`refute` vs `inconclusive` at a `DecOpt` premise.** `ok false` says the constructor does not
   apply; an error only says the checker ran out of budget. Collapsing the second into `refute` would let
   `backtrack` report a refutation for an inhabited relation.
+- **What a checker can refute.** A checker derived under the flag answers `false` only when it has a
+  refutation, not when a search came up empty. A premise that binds a witness by search can therefore
+  only make the checker answer `true` or inconclusive: the search's `no` is a refutation only for an
+  equality, which `SearchExhaustive` marks, since the search is then exhaustive. Three consequences. A
+  rule with such a premise cannot be refuted by it. A negated premise over such a relation (`¬ Q x`) can
+  be refuted when `Q x` is established, and is inconclusive otherwise, because the negation of an
+  inconclusive answer is inconclusive (`CheckerRefute`'s `NotSquare`). And a generator that calls such a
+  checker gets `inconclusive` where it used to get `refute`. To make a search a refutation, supply the
+  marker for it together with its `EnumExhaustive` law. The guarantee is relative to the `DecOpt`
+  instances the checker calls: it trusts the `ok false` of each, hand-written or derived with the flag
+  off.
 - **At size 0** a recursive constructor cannot recurse, so it is offered only as its conclusion: the
   leading input matches and input-only checks of its schedule, then `Specimen.truncated` where they
   match. A search that only meets refutations and truncations ends truncated if some recursive
