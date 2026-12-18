@@ -48,4 +48,28 @@ set_option specimen.autoDeriveDeps false
 #guard_msgs(error, drop info, whitespace := lax) in
 derive_mutual (∃ n, Even n)
 
+-- The same for `specimen.deriveFloors`, which also needs `specimen.sizeSplit`.
+set_option specimen.emitComplete false
+set_option specimen.deriveFloors true
+set_option specimen.sizeSplit false
+set_option specimen.autoDeriveDeps true
+
+/-- error: specimen.deriveFloors has no effect without specimen.sizeSplit: the floors are for the size split. Set specimen.sizeSplit, or turn specimen.deriveFloors off. -/
+#guard_msgs(error, drop info, whitespace := lax) in
+derive_mutual (∃ n, Even n)
+
+set_option specimen.sizeSplit true
+set_option specimen.emitBasalt false
+
+/-- error: specimen.deriveFloors has no effect without specimen.emitBasalt: only Basalt generators split their size. Set specimen.emitBasalt, or turn specimen.deriveFloors off. -/
+#guard_msgs(error, drop info, whitespace := lax) in
+derive_mutual (∃ n, Even n)
+
+set_option specimen.emitBasalt true
+set_option specimen.autoDeriveDeps false
+
+/-- error: specimen.deriveFloors has no effect without specimen.autoDeriveDeps: the derivation without it derives no floors. Set specimen.autoDeriveDeps, or turn specimen.deriveFloors off. -/
+#guard_msgs(error, drop info, whitespace := lax) in
+derive_mutual (∃ n, Even n)
+
 end EmitSoundFlagsTest

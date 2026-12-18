@@ -291,3 +291,16 @@ abbrev sizeAt (parts : List Nat) (i : Nat) : Nat := parts.getD i 0
 
 end Specimen.SizeSplit
 
+namespace Specimen.SizeSplit
+
+/-- The least of the costs `some c` of the rules that apply, `none` if none applies. -/
+def minFloorAux : List (Option Nat) → Option Nat
+  | [] => none
+  | none :: cs => minFloorAux cs
+  | some c :: cs => some (match minFloorAux cs with | none => c | some c' => min c c')
+
+/-- The least of the costs of the rules that apply, `0` where none does (the generator then fails
+whatever its size). -/
+def minFloor (cs : List (Option Nat)) : Nat := (minFloorAux cs).getD 0
+
+end Specimen.SizeSplit
