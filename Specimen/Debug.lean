@@ -167,9 +167,9 @@ register_option specimen.splitFloors : String := {
     divide the size). Three candidates are tried in turn: the refined floor (it reads a rule's leading
     equations and depends only on the inputs that matter), the plain one, and `0` (with a warning). A
     relation with a type parameter gets no floor (with a warning). Under `specimen.emitSound` each floor
-    is proved a lower bound as `W.floorSound`; without it the floors are not proved. Without
-    `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps` the option is an error, not a
-    no-op. -/
+    is proved a lower bound as `W.floorSound`; without it the floors are not proved. Setting the
+    option explicitly, without `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps`,
+    is an error, not a no-op (the default is not an error). -/
 register_option specimen.deriveFloors : Bool := {
   defValue := true
   descr := "under specimen.sizeSplit, derive each generator's floor function and use it in the split"

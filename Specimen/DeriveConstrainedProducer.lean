@@ -3729,7 +3729,8 @@ def elabDeriveMutual : CommandElab := fun stx => do
   -- not left on by a derivation that threw
   (Specimen.totalInstanceCache.set none : IO Unit)
   -- Floors are for the size split, and derived for Basalt generators: without either there are none.
-  if Lean.Option.get (← getOptions) specimen.deriveFloors then
+  -- (Only when the user asked for them: they are on by default, and a default is not an error.)
+  if ← deriveFloorsRequested then
     unless Lean.Option.get (← getOptions) specimen.sizeSplit do
       throwError "specimen.deriveFloors has no effect without specimen.sizeSplit: the floors are for the \
         size split. Set specimen.sizeSplit, or turn specimen.deriveFloors off."
@@ -4498,7 +4499,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
         if Lean.Option.get (← getOptions) specimen.emitComplete then
           throwError "specimen.emitComplete has no effect without specimen.autoDeriveDeps: the derivation \
             without it emits no laws. Set specimen.autoDeriveDeps, or turn specimen.emitComplete off."
-        if Lean.Option.get (← getOptions) specimen.deriveFloors then
+        if ← deriveFloorsRequested then
           throwError "specimen.deriveFloors has no effect without specimen.autoDeriveDeps: the derivation \
             without it derives no floors. Set specimen.autoDeriveDeps, or turn specimen.deriveFloors off."
         let siblings := specMeta.toList
