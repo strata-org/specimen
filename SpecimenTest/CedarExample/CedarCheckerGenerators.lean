@@ -10,6 +10,12 @@ import Specimen.DeriveEnum
 import Plausible.Attr
 import Specimen.Basalt
 
+-- This file derives and calls the Plausible-path instances (`derive_generator`), whose dependencies are the
+-- modes the insertion-tree search chooses: the prefix explorer finds a better schedule for `HasType` that
+-- calls a mode `derive_generator` does not derive.
+set_option specimen.emitBasalt false
+set_option specimen.prefixSearch false
+
 /-! Derived checkers and generators for Cedar term typing, schema well-formedness, and related relations. -/
 
 open Plausible

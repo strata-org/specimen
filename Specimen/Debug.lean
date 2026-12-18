@@ -53,7 +53,7 @@ register_option specimen.plainBinds : Bool := {
 }
 
 register_option specimen.emitBasalt : Bool := {
-  defValue := false
+  defValue := true
   descr := "emit derived generators against Basalt's `Gen` algebra instead of `Plausible.Gen`"
 }
 
@@ -99,7 +99,7 @@ register_option specimen.parallelRecCases : Bool := {
 }
 
 register_option specimen.parallelCodegen : Bool := {
-  defValue := false
+  defValue := true
   descr := "compile derived specs' code in parallel tasks"
 }
 
@@ -139,7 +139,7 @@ initialize specimenEnumSoundHook :
     call its floor, the remainder uniformly over its compositions) instead of handing each the quotient
     `size' / k`. Enumerators and checkers always divide. See `specimen.splitFloor`. -/
 register_option specimen.sizeSplit : Bool := {
-  defValue := false
+  defValue := true
   descr := "in Basalt generators, draw a split of the size budget among recursive calls"
 }
 
@@ -167,11 +167,11 @@ register_option specimen.splitFloors : String := {
     divide the size). Three candidates are tried in turn: the refined floor (it reads a rule's leading
     equations and depends only on the inputs that matter), the plain one, and `0` (with a warning). A
     relation with a type parameter gets no floor (with a warning). Under `specimen.emitSound` each floor
-    is proved a lower bound as `W.floorSound`; without it the floors are not proved. Without
-    `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps` the option is an error, not a
-    no-op. -/
+    is proved a lower bound as `W.floorSound`; without it the floors are not proved. Setting the
+    option explicitly, without `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps`,
+    is an error, not a no-op (the default is not an error). -/
 register_option specimen.deriveFloors : Bool := {
-  defValue := false
+  defValue := true
   descr := "under specimen.sizeSplit, derive each generator's floor function and use it in the split"
 }
 
@@ -205,27 +205,27 @@ register_option specimen.preferTotal : Bool := {
     producers (a different mode, run by `TotalFor.run` with no size: an inference or check on values
     already bound) is a base rule: it consumes no size, so it is drawn at size 0 too. -/
 register_option specimen.sizeFreeTotals : Bool := {
-  defValue := false
+  defValue := true
   descr := "count a generator's calls to its own relation through total producers as consuming no size, so rules whose only such calls are those are base rules"
 }
 
 register_option specimen.fundep : Bool := {
-  defValue := false
+  defValue := true
   descr := "use the `[specimen_fundep]` lemmas: a generator types a premise's determined argument (an output) and matches it, and the rules of a trie leaf that start with the same such call share it"
 }
 
 register_option specimen.totalOnce : Bool := {
-  defValue := false
+  defValue := true
   descr := "in a total enumerator, mark a search whose outputs a declared `specimen_fundep` determines from its inputs as `Specimen.Total.once`, so a committing monad takes only its first solution"
 }
 
 register_option specimen.totalDedup : Bool := {
-  defValue := false
+  defValue := true
   descr := "in a total enumerator, read a `specimen.totalOnce` search's values each once (`Specimen.Total.onceD`), so repeated derivations of one value are explored once; its outputs need `DecidableEq`"
 }
 
 register_option specimen.totalShare : Bool := {
-  defValue := false
+  defValue := true
   descr := "in a total worker, run a search that several rules start with (up to its outputs' names) once, the rules' remaining steps under it"
 }
 
@@ -235,7 +235,7 @@ register_option specimen.fundepShare : Bool := {
 }
 
 register_option specimen.fundepUnbound : Bool := {
-  defValue := false
+  defValue := true
   descr := "under `specimen.fundep`, also rewrite a dependent argument that has variables no input binds (they are then read off the call's output, not drawn first and checked)"
 }
 
@@ -340,6 +340,21 @@ initialize specimenFloorHook :
     IO.Ref (Option (Array (Name × Name × List Nat) → Elab.Command.CommandElabM Unit)) ←
   IO.mkRef none
 
+/-- Whether this derivation derives floors. `specimen.deriveFloors` is on by default, but a floor's proof
+    needs `Specimen.Correctness.FloorOf`: where the user did not set the option and asks for soundness
+    without it imported, there are no floors, rather than an error about an import never asked for. -/
+def deriveFloorsOn {m : Type → Type} [Monad m] [MonadOptions m] [MonadLiftT IO m] : m Bool := do
+  let o ← getOptions
+  unless specimen.deriveFloors.get o do return false
+  if o.contains `specimen.deriveFloors || !specimen.emitSound.get o then return true
+  return (← (specimenFloorHook.get : IO _)).isSome
+
+/-- Whether the user set `specimen.deriveFloors` on themselves: a floor that cannot be derived or proved
+    is then reported as it was asked for; by default it is not. -/
+def deriveFloorsRequested {m : Type → Type} [Monad m] [MonadOptions m] : m Bool := do
+  let o ← getOptions
+  return o.contains `specimen.deriveFloors && specimen.deriveFloors.get o
+
 /-- Fuel for derived generators (termination device). High values are fine; only decrease for testing. -/
 register_option specimen.fuel : Nat := {
   defValue := 10000
@@ -369,7 +384,7 @@ register_option specimen.textOutput : Nat := {
 }
 
 register_option specimen.prefixSearch : Bool := {
-  defValue := false
+  defValue := true
   descr := "search premise orders with the prefix explorer (every order reachable, committed prefixes, \
     sleep-set reduction) instead of the insertion tree"
 }
@@ -388,7 +403,7 @@ register_option specimen.noncomputableDefs : Bool := {
 }
 
 register_option specimen.prefixFullFootprint : Bool := {
-  defValue := false
+  defValue := true
   descr := "in the prefix explorer, take two premises as independent when they share no unbound \
     variable anywhere in their arguments, not only when both are plain relations"
 }
