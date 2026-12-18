@@ -2220,10 +2220,10 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
 
   -- 4. Derive schedules for each constructor
   let indInfo ← getConstInfoInduct key.inductiveName
-  let indTypeComponents ← getComponentsOfArrowType indInfo.type
-  let argTypes := indTypeComponents.pop
+  -- (the arity only: the arguments' types are read where they are declared, `withArrowTypeArgsDND`)
+  let arity := (← getComponentsOfArrowType indInfo.type).size - 1
   let varPool := #["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]
-  let argNames := (List.range argTypes.size).map (fun i => Name.mkSimple (varPool.getD i s!"v{i}"))
+  let argNames := (List.range arity).map (fun i => Name.mkSimple (varPool.getD i s!"v{i}"))
 
 
   let mut baseSchedules : List (Name × Schedule) := []
@@ -2690,14 +2690,14 @@ def deriveFromScheduleDep (dep : ScheduleDep) (scheduleRewriter : List ScheduleS
     (recFnNameOverride : Option Name := none) : TermElabM (TSyntax `command) := do
   let indInfo ← getConstInfoInduct dep.inductiveName
   let indLevels := indInfo.levelParams.map (Level.param ·)
-  let indTypeComponents ← getComponentsOfArrowType indInfo.type
-  let argTypes := indTypeComponents.pop
+  -- (the arity only: the arguments' types are read where they are declared, `withArrowTypeArgsDND`)
+  let arity := (← getComponentsOfArrowType indInfo.type).size - 1
   -- Create fvars for all args
   let argNames : Array Name := Id.run do
     let mut result := #[]
     let mut inpIdx := 0
     let mut outIdx := 0
-    for i in [:argTypes.size] do
+    for i in [:arity] do
       if i ∈ dep.outputIndices then
         result := result.push (Name.mkSimple s!"out_{outIdx}")
         outIdx := outIdx + 1
