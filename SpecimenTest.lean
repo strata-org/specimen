@@ -202,6 +202,8 @@ import SpecimenTest.SamplerAgreementTest
 import SpecimenTest.AnonymousBinderTest
 -- every derivation starts from empty caches, and parallel code generation mints distinct names
 import SpecimenTest.DerivationCachesTest
+-- `specimen.emitSound` without `emitBasalt` or `autoDeriveDeps` is an error
+import SpecimenTest.EmitSoundFlagsTest
 
 -- Soundness and completeness proofs for derived producers (Computing Correctly with Inductive Relations)
 import Specimen.Correctness
