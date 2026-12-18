@@ -160,10 +160,11 @@ def hasTotalInstanceAt (key : SpecKey) (siteArgs : List ConstructorExpr) : MetaM
   let cache? ← totalInstanceCache.get
   if let some m := cache? then
     if let some b := m[ck]? then return b
-  let r ← match key.deriveSort with
-    | .Checker => hasClassInstanceAt ``Decidable key siteArgs
-    | .Enumerator => hasClassInstanceAt ``Specimen.TotalFor key siteArgs
-    | _ => pure false
+  let r ← match key.deriveSort, key.outputIndices with
+    | .Checker, [] => hasClassInstanceAt ``Decidable key siteArgs
+    | .Enumerator, _ :: _ => hasClassInstanceAt ``Specimen.TotalFor key siteArgs
+    -- a checker has no outputs and an enumerator has some: any other key has no instance of either
+    | _, _ => pure false
   totalInstanceCache.modify (·.map (·.insert ck r))
   return r
 where
@@ -208,6 +209,21 @@ def hasProducerInstanceAt (key : SpecKey) (siteArgs : List ConstructorExpr) : Me
   | .Generator, _ :: _ => hasTotalInstanceAt.hasClassInstanceAt (Name.mkStr1 "BacktrackGenFor") key siteArgs
   | .Enumerator, _ :: _ => hasTotalInstanceAt.hasClassInstanceAt (Name.mkStr1 "EnumFor") key siteArgs
   | _, _ => return false
+
+/-- The argument positions of the premise `hyp` at which a generator can draw the variables `vs` from
+    the premise's total producer: each variable is itself an argument, and occurs once in the premise.
+    Shared by the scoring of a schedule (`DeriveSchedules`) and the emitted draw (`MExp.totalPremise`),
+    so that a schedule is scored usable exactly when its draw is emitted. -/
+def totalDrawIndices (vs : List Name) (hyp : HypothesisExpr) : Option (List Nat) :=
+  vs.mapM fun v =>
+    if ((hyp.2.flatMap varsInConstructorExpr).filter (· == v)).length == 1 then hyp.2.idxOf? (.Unknown v)
+    else none
+
+/-- Whether the premise `hyp`, searched for `vs`, has a total producer of them: `totalDrawIndices`, and
+    a `TotalFor` instance of the tuple of those arguments. -/
+def hasTotalDraw (vs : List Name) (hyp : HypothesisExpr) : MetaM Bool := do
+  let some is := totalDrawIndices vs hyp | return false
+  hasTotalInstanceAt { inductiveName := hyp.1, outputIndices := is.mergeSort (· ≤ ·), deriveSort := .Enumerator } hyp.2
 
 /-- Whether `key` has a total instance at arbitrary arguments. -/
 def hasTotalInstance (key : SpecKey) : MetaM Bool := hasTotalInstanceAt key []

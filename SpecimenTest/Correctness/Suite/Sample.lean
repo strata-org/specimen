@@ -9,7 +9,7 @@ open Plausible
 
 /-- Of `n` seeded runs of `g`, how many return a value, and the first few. It fails if none does, so
 a generator that stopped succeeding is noticed; the seed fixes the draws. -/
-def sample {α : Type} [Repr α] (name : String) (g : Gen α) (n sz : Nat := 200) (sz' : Nat := 8) : IO Unit := do
+def sample {α : Type} [Repr α] (name : String) (g : Gen α) (n : Nat := 200) (sz' : Nat := 8) : IO Unit := do
   let xs ← Gen.sampleWithSeed n (fun _ => g) sz' 20261216
   let got := xs.toList.filterMap id
   IO.println s!"{name}: {got.length}/{n} {(got.take 3).map fun x => (toString (repr x)).take 80}"
