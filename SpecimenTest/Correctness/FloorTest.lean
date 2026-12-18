@@ -4,8 +4,8 @@ import Specimen.Correctness.CompleteOf
 
 /-! Floors that depend on a call's inputs: a pair type needs a term with one `mk` per pair. -/
 
-namespace Specimen.Correctness.FloorTest
-open Basalt Specimen.Correctness
+namespace FloorTest
+open Basalt Specimen Specimen.Correctness
 
 inductive Ty where
   | nat
@@ -42,7 +42,7 @@ end Uniform
 
 namespace Floors
 set_option specimen.sizeSplit true in
-set_option specimen.splitFloors "Specimen.Correctness.FloorTest.HasTy:Specimen.Correctness.FloorTest.μ" in
+set_option specimen.splitFloors "FloorTest.HasTy:FloorTest.μ" in
 scoped derive_mutual generator (fun τ => ∃ t, HasTy t τ)
 end Floors
 
@@ -52,18 +52,18 @@ set_option specimen.deriveFloors true in
 scoped derive_mutual generator (fun τ => ∃ t, HasTy t τ)
 end Derived
 
-#print Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived.floor
+#print Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived.floor
 /-- The derived floor is `μ`. -/
-example : ∀ τ, Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived.floor τ = μ τ := by
+example : ∀ τ, Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived.floor τ = μ τ := by
   intro τ; induction τ with
   | nat => decide
   | prod a b iha ihb =>
-    simp only [Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived.floor, iha, ihb, μ]
-    simp [Specimen.SizeSplit.minFloor, Specimen.SizeSplit.minFloor.minFloorAux]
+    simp only [Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived.floor, iha, ihb, μ]
+    simp [Specimen.SizeSplit.minFloor, Specimen.SizeSplit.minFloorAux]
 
-#specimen_body Derived.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Derived
-#specimen_body Floors.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Floors
+#specimen_body Derived.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Derived
+#specimen_body Floors.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Floors
 set_option pp.proofs false in
-#print Floors.specimen_gen_Specimen_Correctness_FloorTest_HasTy_0__Specimen_Correctness_FloorTest_Specimen_Correctness_FloorTest_Floors.body
+#print Floors.specimen_gen_FloorTest_HasTy_0__SpecimenTest_Correctness_FloorTest_FloorTest_Floors.body
 
-end Specimen.Correctness.FloorTest
+end FloorTest
