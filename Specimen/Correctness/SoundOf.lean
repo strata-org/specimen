@@ -572,9 +572,10 @@ initialize specimenSoundHook.set <| some fun gens sounds => do
   let saved ← get
   try attempt relevant
   catch e =>
-    -- `relevantTaggedFacts` follows only workers and producer instances, so a helper definition between
-    -- two producer instances hides the inner one's facts: with the facts restricted a proof can fail
-    -- that would succeed, slowly, with all of them. Try those before calling the law unproved.
+    -- `relevantTaggedFacts` follows the workers and any definition whose type is a producer class (an
+    -- instance, or a helper that one calls). A producer reached by another route is not seen, and its
+    -- facts are left out: with the facts restricted a proof can fail that would succeed, slowly, with
+    -- all of them. Try those before calling the law unproved.
     let failure := e
     set saved
     try

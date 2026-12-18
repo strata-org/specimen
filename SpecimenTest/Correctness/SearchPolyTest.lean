@@ -4,8 +4,8 @@ import Specimen.Correctness.FloorOf
 
 /-! A derived enumerator over a relation with type parameters: its search laws. -/
 
-namespace Specimen.Correctness.SearchPolyTest
-open Basalt Specimen.Correctness
+namespace SearchPolyTest
+open Basalt Specimen Specimen.Correctness
 
 inductive MC {α β : Type} : α → β → List (α × β) → Prop where
   | here : ∀ k v rest, MC k v ((k, v) :: rest)
@@ -30,4 +30,4 @@ open Lean Elab Command in
     for l in laws do
       unless env.contains (w ++ l) do throwError "{w} has no {l}"
 
-end Specimen.Correctness.SearchPolyTest
+end SearchPolyTest
