@@ -39,14 +39,15 @@ inductive NotRed2 : Px → Prop where
   | mk (b : Bool) (c : Color) : c ≠ .red → NotRed2 (.mk b c)
 
 -- `Color` has 3 values: small enough by default, so the enumerator is total
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(drop info) in
 derive_mutual enumerator (∃ p, NotRed p)
 
 #guard (Specimen.TotalFor.all (P := (NotRed ·))).length == 4
 
--- with a limit below 3 (`Color`, the type of the value drawn) the same derivation has no total enumerator
+-- with a limit below 3 (`Color`, the type of the value drawn) the same derivation has no total enumerator,
+-- and that is an expected fallback: it is silent (no warning is dropped here)
 set_option specimen.finiteTypeLimit 2 in
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(drop info) in
 derive_mutual enumerator (∃ p, NotRed2 p)
 
 -- `TotalFor` is over the type of the outputs: `Px`

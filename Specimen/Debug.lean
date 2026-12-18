@@ -57,14 +57,18 @@ register_option specimen.emitBasalt : Bool := {
   descr := "emit derived generators against Basalt's `Gen` algebra instead of `Plausible.Gen`"
 }
 
-/-- When true (with `specimen.emitBasalt`), `derive_mutual` proves each derived generator sound for its
-    relation, as `#specimen_sound` does: `W.sound` next to each worker `W`. Requires
-    `import Specimen.Correctness.SoundOf` in the deriving file. A generator whose proof does not close
-    is still emitted, with a warning; a hand-written instance's law is a fact for the proofs when
-    tagged `@[specimen_sound]`. -/
+/-- When true (with `specimen.emitBasalt` and `specimen.autoDeriveDeps`), `derive_mutual` proves each
+    derived generator, enumerator and checker sound for its relation, as `#specimen_sound` does:
+    `W.sound` (`W.checkSound`, `W.searchSound`) next to each worker `W`. Requires
+    `import Specimen.Correctness.SoundOf` in the deriving file (`EnumSoundOf` and `CheckSoundOf` for
+    enumerators and checkers). A law that does not close fails the derivation, unless
+    `specimen.warnUnprovedLaws` makes it a warning. A hand-written instance's law is a fact for the
+    proofs when tagged `@[specimen_sound]`. Without `specimen.emitBasalt` or `specimen.autoDeriveDeps`
+    it is an error, not a no-op. -/
 register_option specimen.emitSound : Bool := {
   defValue := false
-  descr := "prove derived generators sound for their relations (needs Specimen.Correctness.SoundOf)"
+  descr := "prove derived generators, enumerators and checkers sound for their relations (needs \
+    Specimen.Correctness.SoundOf)"
 }
 
 register_option specimen.warnUnprovedLaws : Bool := {
@@ -102,7 +106,8 @@ register_option specimen.parallelCodegen : Bool := {
 /-- When true, with `specimen.emitSound`, each block's proofs are split per worker into theorems for
     the induction's base and step, which Lean elaborates in parallel (as it does any `theorem`), and
     assembled by `Nat.rec`; the next components go on while they run. A proof that does not close is
-    then an error of the file, rather than a warning that the block was not proved. -/
+    then an error of the file, reported when its theorem is elaborated, rather than by the derivation
+    (`specimen.warnUnprovedLaws` does not apply to it). -/
 register_option specimen.parallelProofs : Bool := {
   defValue := false
   descr := "prove each derived block's workers as parallel theorems (with specimen.emitSound)"
@@ -155,7 +160,16 @@ register_option specimen.splitFloors : String := {
 
 /-- Under `specimen.sizeSplit`, derive each generator worker's floor function `W.floor` from its
     schedules (`Specimen.DeriveFloors`) and guarantee each of a rule's calls to it its floor. Off by
-    default; a relation's `specimen.splitFloors` entry takes precedence. -/
+    default; a relation's `specimen.splitFloors` entry takes precedence.
+
+    A floor is a lower bound on the size at which the worker can succeed, not the least such size:
+    calls it cannot bound count `0`. Only generators get floors, not enumerators or checkers (they
+    divide the size). Three candidates are tried in turn: the refined floor (it reads a rule's leading
+    equations and depends only on the inputs that matter), the plain one, and `0` (with a warning). A
+    relation with a type parameter gets no floor (with a warning). Under `specimen.emitSound` each floor
+    is proved a lower bound as `W.floorSound`; without it the floors are not proved. Without
+    `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps` the option is an error, not a
+    no-op. -/
 register_option specimen.deriveFloors : Bool := {
   defValue := true
   descr := "under specimen.sizeSplit, derive each generator's floor function and use it in the split"
@@ -241,7 +255,8 @@ register_option specimen.reportTotal : Bool := {
     `W.complete` (every derivation is produced at every large enough size) and a
     `BacktrackGenForComplete` instance, relative to the `BacktrackGenForComplete` and
     `ArbitrarySizedComplete` instances of what it calls. Its instances then run their workers at fuel
-    `size + 1` rather than `specimen.fuel`. Requires `import Specimen.Correctness.CompleteOf`. -/
+    `size + 1` rather than `specimen.fuel`. Requires `import Specimen.Correctness.CompleteOf`. Without `specimen.emitBasalt` or
+    `specimen.autoDeriveDeps` it is an error, not a no-op. -/
 register_option specimen.emitComplete : Bool := {
   defValue := false
   descr := "prove derived generators complete (needs Specimen.Correctness.CompleteOf)"

@@ -1518,9 +1518,6 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
     let opts ← getOptions
     let basalt := Lean.Option.get opts specimen.emitBasalt
     let genTotal := basalt && Lean.Option.get opts specimen.preferTotal && Lean.Option.get opts specimen.emitTotal
-    -- As `MExp.totalPremise` asks: each drawn variable occurs once in the premise.
-    let occursOnce := fun (v : Name) (hyp : HypothesisExpr) =>
-      ((hyp.2.flatMap variablesInConstructorExpr).filter (· == v)).length == 1
     let usesFailed ← deps.anyM fun dep => do
       unless dep.kind == DepKind.relation do return false
       let key : SpecKey :=
@@ -1529,8 +1526,10 @@ partial def searchBestScheduleM (ctorName : Name) (vars : List TypedVar)
       | some (.failed _) =>
         unless basalt && !dep.outputIndices.isEmpty do return true
         if ← Specimen.hasProducerInstanceAt key dep.hypothesis.snd then return false
-        if dep.deriveSort == .Generator && genTotal && dep.outputVarNames.all (occursOnce · dep.hypothesis) then
-          return !(← Specimen.hasTotalInstanceAt { key with deriveSort := .Enumerator } dep.hypothesis.snd)
+        -- as `MExp.totalPremise` draws it (`MExp.totalPremiseMulti` also needs the variables' types,
+        -- which a scheduled step always has)
+        if dep.deriveSort == .Generator && genTotal then
+          return !(← Specimen.hasTotalDraw dep.outputVarNames dep.hypothesis)
         return true
       | _ => return false
     if usesFailed then return bundle.worstScore
