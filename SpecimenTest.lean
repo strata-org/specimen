@@ -206,6 +206,8 @@ import SpecimenTest.DerivationCachesTest
 import SpecimenTest.EmitSoundFlagsTest
 -- a finite type larger than `specimen.finiteTypeLimit` is unbounded for a total worker
 import SpecimenTest.FiniteTypeLimitTest
+-- a derived checker's `DecOpt` runs its fuelled worker, where `decide` runs the total one
+import SpecimenTest.TotalDecOptTest
 import SpecimenTest.TotalFallbackClassTest
 
 -- The correctness development is built from `SpecimenTest.Proofs`: it imports Mathlib, whose

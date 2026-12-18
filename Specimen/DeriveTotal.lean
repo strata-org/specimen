@@ -31,11 +31,13 @@ since `mutual_induct` is ill-formed for structural blocks with calls under a non
 the block keeps only its fuelled workers.
 
 **Which worker runs.** A total worker is a second program next to the fuelled one, not a replacement.
-A derived checker's `DecOpt` instance still runs the fuelled worker, as it does without
-`specimen.emitTotal`: its answers, and the soundness laws proved of it (`W.checkSound`), are about that
-worker, so a checker's verdicts do not change with the option. The total worker is what `decide`
-(`Decidable`) and `TotalFor` (an enumerator's `run`, `TotalFor.all`) use. So a mode with both can answer
-"inconclusive" through `DecOpt` where `decide` is exact.
+A derived checker's `DecOpt` instance runs the fuelled worker, unless `specimen.preferTotal` is set (see
+there): as without `specimen.emitTotal`, its answers, and the soundness laws proved of it (`W.checkSound`),
+are about that worker, so a checker's verdicts do not change with `specimen.emitTotal` alone. The total
+worker is what `decide` (`Decidable`) and `TotalFor` (an enumerator's `run`, `TotalFor.all`) use. So a mode
+with both can answer "inconclusive" through `DecOpt` where `decide` is exact. Under `specimen.preferTotal`
+a checker with a total worker has a `DecOpt` instance that runs it instead, never inconclusive, with
+the laws stated of it (`DecOpt.ofTotal`).
 -/
 
 open Lean Meta Elab Term Command
