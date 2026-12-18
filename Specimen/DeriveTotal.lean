@@ -30,6 +30,13 @@ The laws are proved by scripts read off the tree rather than by the workers' fun
 since `mutual_induct` is ill-formed for structural blocks with calls under a non-tail `match`
 (lean4#16567). A block's commands are elaborated together; if any fails, the state is restored and
 the block keeps only its fuelled workers.
+
+**Which worker runs.** A total worker is a second program next to the fuelled one, not a replacement.
+A derived checker's `DecOpt` instance still runs the fuelled worker, as it does without
+`specimen.emitTotal`: its answers, and the soundness laws proved of it (`W.checkSound`), are about that
+worker, so a checker's verdicts do not change with the option. The total worker is what `decide`
+(`Decidable`) and `TotalFor` (an enumerator's `run`, `TotalFor.all`) use. So a mode with both can answer
+"inconclusive" through `DecOpt` where `decide` is exact.
 -/
 
 open Lean Meta Elab Term Command
@@ -1653,11 +1660,20 @@ def recordTotals (ms : Array Member) (attrKind : AttributeKind := .global) : Com
       { sort := if m.enum then .Enumerator else .Checker, rel := m.key.inductiveName,
         outs := if m.enum then m.key.outputIndices else [], visibility }))
 
-/-- Errors that do not depend on the certificate: only the termination proofs do. -/
+/-- Errors that do not depend on the certificate (only the termination proofs do), so that trying the
+    next one would fail alike. -/
 def certIndependent (msg : String) : Bool :=
   msg.startsWith "failed to synthesize" || msg.startsWith "Tactic `rfl` failed" ||
     msg.startsWith "Tactic `contradiction` failed" || msg.startsWith "Tactic failed on all goals" ||
     msg.startsWith "Tactic `assumption` failed"
+
+/-- A rejection that is a real property of the relation, not a bug in the emitted worker or its proofs:
+    the mode searches an unbounded type, so no `TotalFor` or `Decidable` instance exists to find
+    (`failed to synthesize`), or Lean finds no termination argument. A failing tactic in a law's proof
+    script is not one of these: it is not `expectedFallback`, though it is `certIndependent`. -/
+def expectedFallback (msg : String) : Bool :=
+  msg.startsWith "failed to synthesize" || (msg.splitOn "termination").length > 1 ||
+    (msg.splitOn "structural recursion").length > 1
 
 /-- Derive the total workers of a component's checkers and enumerators that can have them
     (`specimen.emitTotal`). `comp` is the component, each key with its worker's name and schedule;
@@ -1706,12 +1722,12 @@ def deriveTotals (comp : Array (SpecKey × Name × InductiveSchedule))
   let reason := m!"Lean rejected every candidate: {("; ".intercalate why.toList).take 600}"
   fallBack reason
   -- Silent by default would turn total workers back into fuelled ones without a word, when the
-  -- emitted worker or its proof script is wrong. But most rejections are expected: the mode searches
-  -- an unbounded type, so there is no `TotalFor` or `Decidable` instance to find, or a termination
-  -- proof does not go through (`certIndependent`). Those stay under `specimen.reportTotal`; a first
-  -- error of any other kind (an unknown identifier, a type mismatch) is a bug and warns.
+  -- emitted worker or its proof script is wrong. But some rejections are expected (`expectedFallback`:
+  -- an unbounded type searched, or no termination argument). Those stay under `specimen.reportTotal`;
+  -- a first error of any other kind (an unknown identifier, a type mismatch, a tactic failing in a
+  -- law's proof) is a bug and warns.
   if let some first := why[0]? then
-    unless certIndependent first do
+    unless expectedFallback first do
       logWarning m!"specimen.emitTotal: {blockNames ms}: no total workers ({reason})"
 
 end Specimen.DeriveTotal
