@@ -12,8 +12,9 @@ termination.
 Its law `run_holds` holds at every monad with a `LawfulHolds` semantics: the values it can give are
 exactly those satisfying `P`. Readings:
 
-* `AnyM`, `(α → Bool) → Bool`: whether some value is accepted, stopping at the first (`any`). A
-  checker searches with this, and it gives `Decidable (∃ x, P x)`.
+* `LazyM`, a lazy stream whose tails are kept once computed: whether some value is accepted,
+  stopping at the first (`any`). A checker searches with this, and it gives `Decidable (∃ x, P x)`.
+* `AnyM`, `(α → Bool) → Bool`: the same search without sharing.
 * `ListM`: all the values (`all`).
 * any generator monad, such as `Specimen.Correctness.SGen`.
 
@@ -37,6 +38,8 @@ class LawfulHolds (G : Type u → Type v) [Monad G] [Fail G] [Backtrack G] where
   holds_fail {α : Type u} {Q : α → Prop} : ¬ Holds (Fail.fail : G α) Q
   holds_backtrack {α : Type u} {bs : List (Nat × (Unit → G α))} {Q : α → Prop} :
     Holds (Backtrack.backtrack bs) Q ↔ ∃ b ∈ bs, 0 < b.1 ∧ Holds (b.2 ()) Q
+  holds_dedup {α : Type u} [DecidableEq α] {m : G α} {Q : α → Prop} :
+    Holds (Backtrack.dedup m) Q ↔ Holds m Q := by intros; exact Iff.rfl
 
 export LawfulHolds (Holds)
 
@@ -65,6 +68,17 @@ def guard (b : Bool) (k : G α) : G α := match b with
   | true => k
   | false => Fail.fail
 
+/-- The weight that marks a one-branch `backtrack` as `once`: a search whose solutions are all
+    equivalent (`specimen.totalOnce`), so that a reading may keep only the first. A lawful reading
+    sees one branch of positive weight, the search itself (`holds_once`). -/
+def onceWeight : Nat := 7919
+
+/-- The search `m`, marked as one whose solutions are all equivalent. -/
+def once (m : G α) : G α := Backtrack.backtrack [(onceWeight, fun _ => m)]
+
+/-- `once`, with repeated values dropped where the reading lists them (`specimen.totalDedup`). -/
+def onceD [DecidableEq α] (m : G α) : G α := Backtrack.dedup (once m)
+
 variable [LawfulHolds G]
 
 theorem holds_orElse {a b : G α} {Q : α → Prop} : Holds (orElse a b) Q ↔ Holds a Q ∨ Holds b Q := by
@@ -85,6 +99,14 @@ theorem holds_guard {b : Bool} {k : G α} {Q : α → Prop} : Holds (guard b k) 
   · simp only [guard, Bool.false_eq_true, false_and, iff_false]; exact LawfulHolds.holds_fail
   · simp only [guard, true_and]
 
+theorem holds_once {m : G α} {Q : α → Prop} : Holds (once m) Q ↔ Holds m Q := by
+  simp only [once, LawfulHolds.holds_backtrack, List.mem_cons, List.not_mem_nil, or_false]
+  exact ⟨fun ⟨_, hb, _, h⟩ => by subst hb; exact h,
+    fun h => ⟨_, rfl, show 0 < onceWeight by decide, h⟩⟩
+
+theorem holds_onceD [DecidableEq α] {m : G α} {Q : α → Prop} : Holds (onceD m) Q ↔ Holds m Q := by
+  rw [onceD, LawfulHolds.holds_dedup, holds_once]
+
 end Total
 
 /-! ## Readings -/
@@ -96,7 +118,8 @@ instance : Monad AnyM where
   pure a := fun k => k a
   bind m f := fun k => m (fun a => f a k)
 instance : Fail AnyM := ⟨fun _ => false⟩
-instance : Backtrack AnyM := ⟨fun bs k => bs.any fun b => decide (0 < b.1) && b.2 () k⟩
+instance : Backtrack AnyM where
+  backtrack bs k := bs.any fun b => decide (0 < b.1) && b.2 () k
 
 open Classical in
 instance : LawfulHolds AnyM where
@@ -110,6 +133,116 @@ instance : LawfulHolds AnyM where
 theorem anyM_iff {α : Type u} (m : AnyM α) (k : α → Bool) : m k = true ↔ Holds m (fun x => k x = true) := by
   simp [Holds, LawfulHolds.Holds]
 
+/-- Values one at a time, the rest computed when first asked for and then kept (`Thunk`). A search
+    that several branches share is a value here, so it runs once; at `AnyM` it is a function, run again
+    for each branch, which is exponential in how deeply such searches nest. -/
+inductive Total.Stream (α : Type u) where
+  | nil
+  | cons (a : α) (t : Thunk (Total.Stream α))
+
+namespace Total.Stream
+
+variable {α β : Type u}
+
+@[simp] theorem thunk_get_mk (f : Unit → α) : (Thunk.mk f).get = f () := rfl
+
+def toList : Stream α → List α
+  | nil => []
+  | cons a t => a :: toList t.get
+
+def app : Stream α → Thunk (Stream α) → Stream α
+  | nil, ys => ys.get
+  | cons a t, ys => cons a (Thunk.mk fun _ => app t.get ys)
+
+def bnd : Stream α → (α → Stream β) → Stream β
+  | nil, _ => nil
+  | cons a t, f => app (f a) (Thunk.mk fun _ => bnd t.get f)
+
+def alts : List (Nat × (Unit → Stream α)) → Stream α
+  | [] => nil
+  | b :: bs => if 0 < b.1 then app (b.2 ()) (Thunk.mk fun _ => alts bs) else alts bs
+
+/-- Whether some value is accepted, stopping at the first. -/
+def any (k : α → Bool) : Stream α → Bool
+  | nil => false
+  | cons a t => k a || any k t.get
+
+/-- The values not in `seen`, each once, in order. -/
+def dedupFrom [DecidableEq α] (seen : List α) : Stream α → Stream α
+  | nil => nil
+  | cons a t => if a ∈ seen then dedupFrom seen t.get else cons a (Thunk.mk fun _ => dedupFrom (a :: seen) t.get)
+
+theorem mem_dedupFrom [DecidableEq α] : ∀ (seen : List α) (m : Stream α) (x : α),
+    x ∈ (dedupFrom seen m).toList ↔ x ∈ m.toList ∧ x ∉ seen
+  | seen, nil, x => by simp [dedupFrom, toList]
+  | seen, cons a t, x => by
+    by_cases ha : a ∈ seen
+    · simp only [dedupFrom, ha, ite_true, mem_dedupFrom seen t.get x, toList, List.mem_cons]
+      constructor
+      · exact fun ⟨h, hn⟩ => ⟨.inr h, hn⟩
+      · rintro ⟨rfl | h, hn⟩
+        · exact absurd ha hn
+        · exact ⟨h, hn⟩
+    · simp only [dedupFrom, ha, ite_false, toList, thunk_get_mk, List.mem_cons, mem_dedupFrom (a :: seen) t.get x]
+      by_cases hx : x = a
+      · subst hx; simp [ha]
+      · simp [hx]
+
+theorem toList_app : ∀ (xs : Stream α) (ys : Thunk (Stream α)),
+    (app xs ys).toList = xs.toList ++ ys.get.toList
+  | nil, ys => by simp [app, toList]
+  | cons a t, ys => by simp [app, toList, toList_app t.get ys]
+
+theorem toList_bnd : ∀ (m : Stream α) (f : α → Stream β),
+    (bnd m f).toList = m.toList.flatMap fun a => (f a).toList
+  | nil, f => by simp [bnd, toList]
+  | cons a t, f => by simp [bnd, toList, toList_app, toList_bnd t.get f]
+
+theorem toList_alts : ∀ (bs : List (Nat × (Unit → Stream α))),
+    (alts bs).toList = (bs.filter (0 < ·.1)).flatMap fun b => (b.2 ()).toList
+  | [] => by simp [alts, toList]
+  | b :: bs => by by_cases h : 0 < b.1 <;> simp [alts, h, toList_app, toList_alts bs]
+
+theorem any_eq : ∀ (k : α → Bool) (m : Stream α), any k m = m.toList.any k
+  | k, nil => by simp [any, toList]
+  | k, cons a t => by simp [any, toList, any_eq k t.get]
+
+end Total.Stream
+
+/-- A search over `Total.Stream`: like `ListM`, but lazy and shared. -/
+abbrev LazyM (α : Type u) : Type u := Total.Stream α
+
+instance : Monad LazyM where
+  pure a := Total.Stream.cons a (Thunk.pure .nil)
+  bind := Total.Stream.bnd
+instance : Fail LazyM := ⟨Total.Stream.nil⟩
+instance : Backtrack LazyM where
+  backtrack := Total.Stream.alts
+  dedup m := Total.Stream.dedupFrom [] m
+
+instance : LawfulHolds LazyM where
+  Holds m Q := ∃ x ∈ Total.Stream.toList (m : Total.Stream _), Q x
+  holds_pure := by simp [pure, Total.Stream.toList, Thunk.pure]
+  holds_bind := by
+    simp only [bind, Total.Stream.toList_bnd, List.mem_flatMap]
+    exact ⟨fun ⟨x, ⟨a, ha, hx⟩, q⟩ => ⟨a, ha, x, hx, q⟩, fun ⟨a, ha, x, hx, q⟩ => ⟨x, ⟨a, ha, hx⟩, q⟩⟩
+  holds_fail := by simp [Fail.fail, Total.Stream.toList]
+  holds_backtrack := by
+    simp only [Backtrack.backtrack, Total.Stream.toList_alts, List.mem_flatMap, List.mem_filter,
+      decide_eq_true_eq]
+    exact ⟨fun ⟨x, ⟨b, ⟨hb, hw⟩, hx⟩, q⟩ => ⟨b, hb, hw, x, hx, q⟩,
+      fun ⟨b, hb, hw, x, hx, q⟩ => ⟨x, ⟨b, ⟨hb, hw⟩, hx⟩, q⟩⟩
+  holds_dedup := by
+    intro _ _ m Q
+    simp only [Backtrack.dedup, Total.Stream.mem_dedupFrom, List.not_mem_nil, not_false_eq_true, and_true]
+
+/-- Whether some value of the search `m` is accepted by `k`, stopping at the first. -/
+def lazyAny {α : Type u} (m : LazyM α) (k : α → Bool) : Bool := Total.Stream.any k m
+
+theorem lazyAny_iff {α : Type u} (m : LazyM α) (k : α → Bool) :
+    lazyAny m k = true ↔ Holds m (fun x => k x = true) := by
+  simp [lazyAny, Total.Stream.any_eq, Holds, LawfulHolds.Holds, List.any_eq_true]
+
 /-- Every value, in order. -/
 abbrev ListM (α : Type u) : Type u := List α
 
@@ -117,7 +250,9 @@ instance : Monad ListM where
   pure a := [a]
   bind m f := List.flatMap f m
 instance : Fail ListM := ⟨fun {α} => ([] : List α)⟩
-instance : Backtrack ListM := ⟨fun bs => (bs.filter (0 < ·.1)).flatMap fun b => b.2 ()⟩
+instance : Backtrack ListM where
+  backtrack bs := (bs.filter (0 < ·.1)).flatMap fun b => b.2 ()
+  dedup m := List.eraseDups (m : List _)
 
 instance : LawfulHolds ListM where
   Holds m Q := ∃ x ∈ (m : List _), Q x
@@ -130,17 +265,20 @@ instance : LawfulHolds ListM where
     simp only [Backtrack.backtrack, List.mem_flatMap, List.mem_filter, decide_eq_true_eq]
     exact ⟨fun ⟨x, ⟨b, ⟨hb, hw⟩, hx⟩, q⟩ => ⟨b, hb, hw, x, hx, q⟩,
       fun ⟨b, hb, hw, x, hx, q⟩ => ⟨x, ⟨b, ⟨hb, hw⟩, hx⟩, q⟩⟩
+  holds_dedup := by
+    intro _ _ m Q
+    simp only [Backtrack.dedup, List.mem_eraseDups]
 
 namespace TotalFor
 
 variable {α : Type u} {P : α → Prop} [TotalFor α P]
 
 /-- Whether some value satisfying `P` is accepted by `k`. -/
-def any (k : α → Bool) : Bool := run (P := P) (G := AnyM) k
+def any (k : α → Bool) : Bool := lazyAny (run (P := P) (G := LazyM)) k
 
 theorem any_iff (k : α → Bool) : any (P := P) k = true ↔ ∃ x, P x ∧ k x = true := by
-  have := run_holds (P := P) (G := AnyM) (fun x => k x = true)
-  simpa [any, Holds, LawfulHolds.Holds] using this
+  rw [any, lazyAny_iff]
+  exact run_holds (P := P) (G := LazyM) (fun x => k x = true)
 
 /-- A witness found: the search accepts. -/
 theorem any_of {k : α → Bool} (x : α) (hx : P x) (h : k x = true) : any (P := P) k = true :=
