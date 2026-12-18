@@ -569,7 +569,9 @@ def withDebugFlag [Monad m] [MonadOptions m] [MonadWithOptions m] [MonadLog m] [
 def timerLog (line : String) : IO Unit := do
   if let some path ← IO.getEnv "SPECIMEN_TIMER_LOG" then
     let h ← IO.FS.Handle.mk path .append
-    h.putStrLn line
+    -- `SPECIMEN_TIMER_STAMP`: each line's time (ms, monotonic), to lay a run's phases on a timeline
+    let stamp := if (← IO.getEnv "SPECIMEN_TIMER_STAMP").isSome then s!"@{← IO.monoMsNow} " else ""
+    h.putStrLn (stamp ++ line)
     h.flush
 
 /-- Time and count of each labelled step of the proof in progress (`timeIn`, the `timed` tactic),
