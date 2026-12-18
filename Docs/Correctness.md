@@ -130,18 +130,31 @@ checks; a step a heuristic cannot close fails the derivation, so a proof is neve
 | `w.checkSound` | checker | `.ok true` only when the relation holds |
 | `w.searchSound`, `w.searchFinds` | enumerator's search, used by a checker | a value found satisfies the relation |
 
+**What the laws say about the code that runs.** They are about the `SPMF` reading of the code only: each
+law is a theorem about the worker at Basalt's `SGen`. The code users sample from (`Plausible.Gen`, through
+`BasaltSampler`) and the code checkers search with (enumerators at `Finite`) is the same polymorphic
+definition at other monads, but no theorem here carries a law to them. That a generator draws alike at
+`Sampler` and `BasaltSampler` rests on `Specimen.SamplerAgreement`'s per-operation lemmas and an argument
+by parametricity, and `SamplerAgreementTest` checks it on derived generators; `GenSupport` proves only the
+soundness direction for `Plausible.Gen` itself. A law proved here is a law of the `SPMF` reading, and a
+claim about sampled values or about a checker's verdict needs one of those links.
+
 A worker's laws assume the laws of what it calls: the derived workers' own, and for anything else an
 instance of the matching class (`ArbitrarySizedSearch α` for a checker's search over a type). A
 hand-written producer the derivation calls needs its own law, registered with `@[specimen_sound]`.
 
 **Across files.** For a large derivation, `specimen.deferSound` records the soundness proofs' steps
 instead of running them, and `#specimen_sound_replay`, in a file that imports the derivation, runs
-them, so that Lake checks them alongside other files. `specimen.parallelProofs` proves a block's
-workers as parallel theorems.
+them, so that Lake checks them alongside other files. A replay leaves out a worker whose law is already
+declared, so a file that replays after importing one that did declares nothing again
+(`SpecimenTest/Correctness/DeferSound`). A derivation deferred and never replayed has no laws, and nothing
+in a build says so: run `#specimen_sound_replay` in some module the build checks.
+`specimen.parallelProofs` proves a block's workers as parallel theorems.
 
-The tests are in `Specimen/Correctness/*Test.lean` (one feature each: `EmitSoundTest`,
-`CheckSoundTest`, `SearchFindsTest`, `SoundPolyTest`, `SizeSplitTest`, …), built by the test
-library (`lake test`, through `SpecimenTest.Proofs`).
+A law that is asked for and not proved fails the derivation, unless `specimen.warnUnprovedLaws` makes it a
+warning; `EmitSoundUnprovedTest` pins both. The tests are in `SpecimenTest/Correctness/*Test.lean` (one
+feature each: `EmitSoundTest`, `CheckSoundTest`, `SearchFindsTest`, `SoundPolyTest`, `SizeSplitTest`, …),
+built by the test library (`lake test`, through `SpecimenTest.Proofs`).
 
 ## Budgets, and why completeness is conditional
 

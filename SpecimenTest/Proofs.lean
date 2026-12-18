@@ -31,12 +31,14 @@ import SpecimenTest.Correctness.DerivedSearchLaw
 import Specimen.Correctness.SizeMeasureExamples
 import Specimen.Correctness.WalkSGenSelf
 -- Proofs derive_mutual emits (`specimen.emitSound`): the commands' tests
-import Specimen.Correctness.CheckNegTest
-import Specimen.Correctness.CheckSearchTest
-import Specimen.Correctness.CheckSoundTest
-import Specimen.Correctness.EmitSoundTest
-import Specimen.Correctness.SearchFindsTest
-import Specimen.Correctness.SearchPolyTest
-import Specimen.Correctness.SizeSplitTest
-import Specimen.Correctness.SoundDecideTest
-import Specimen.Correctness.SoundPolyTest
+import SpecimenTest.Correctness.CheckNegTest
+import SpecimenTest.Correctness.CheckSearchTest
+import SpecimenTest.Correctness.CheckSoundTest
+import SpecimenTest.Correctness.EmitSoundTest
+import SpecimenTest.Correctness.EmitSoundUnprovedTest
+import SpecimenTest.Correctness.DeferSound.ReplayAgain
+import SpecimenTest.Correctness.SearchFindsTest
+import SpecimenTest.Correctness.SearchPolyTest
+import SpecimenTest.Correctness.SizeSplitTest
+import SpecimenTest.Correctness.SoundDecideTest
+import SpecimenTest.Correctness.SoundPolyTest

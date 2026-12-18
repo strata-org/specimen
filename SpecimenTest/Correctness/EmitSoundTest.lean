@@ -5,9 +5,9 @@ import Specimen.Correctness.SoundOf
 /-! `specimen.emitSound`: `derive_mutual` proves its generators sound. A callee, a mutual pair, and a
 hand-written instance whose law is tagged. -/
 
-namespace Specimen.Correctness.EmitSoundTest
+namespace EmitSoundTest
 
-open Basalt Specimen.Correctness
+open Basalt Specimen Specimen.Correctness
 
 inductive Ev : Nat → Prop where
   | z : Ev 0
@@ -45,7 +45,9 @@ set_option specimen.richOutput false in
 derive_mutual
   generator (∃ a b c, Pair a b c)
 
-#check @specimen_gen_Specimen_Correctness_EmitSoundTest_Pair_0_1_2__Specimen_Correctness_EmitSoundTest_Specimen_Correctness_EmitSoundTest.sound
-#print axioms specimen_gen_Specimen_Correctness_EmitSoundTest_Pair_0_1_2__Specimen_Correctness_EmitSoundTest_Specimen_Correctness_EmitSoundTest.sound
+#check @specimen_gen_EmitSoundTest_Pair_0_1_2__SpecimenTest_Correctness_EmitSoundTest_EmitSoundTest.sound
+/-- info: 'EmitSoundTest.specimen_gen_EmitSoundTest_Pair_0_1_2__SpecimenTest_Correctness_EmitSoundTest_EmitSoundTest.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms specimen_gen_EmitSoundTest_Pair_0_1_2__SpecimenTest_Correctness_EmitSoundTest_EmitSoundTest.sound
 
-end Specimen.Correctness.EmitSoundTest
+end EmitSoundTest

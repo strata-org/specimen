@@ -4,7 +4,7 @@ import Specimen.Correctness.SoundOf
 
 /-! `specimen.sizeSplit`: a rule with two recursive calls draws how to split its size. -/
 
-namespace Specimen.Correctness.SizeSplitTest
+namespace SizeSplitTest
 
 inductive Tree where
   | leaf
@@ -22,9 +22,11 @@ set_option specimen.richOutput false in
 derive_mutual
   generator (∃ t, WT t)
 
-#print axioms specimen_gen_Specimen_Correctness_SizeSplitTest_WT_0__Specimen_Correctness_SizeSplitTest_Specimen_Correctness_SizeSplitTest.sound
+/-- info: 'SizeSplitTest.specimen_gen_SizeSplitTest_WT_0__SpecimenTest_Correctness_SizeSplitTest_SizeSplitTest.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms specimen_gen_SizeSplitTest_WT_0__SpecimenTest_Correctness_SizeSplitTest_SizeSplitTest.sound
 
-end Specimen.Correctness.SizeSplitTest
+end SizeSplitTest
 
-open Specimen.Correctness.SizeSplitTest in
-#print specimen_gen_Specimen_Correctness_SizeSplitTest_WT_0__Specimen_Correctness_SizeSplitTest_Specimen_Correctness_SizeSplitTest
+open SizeSplitTest in
+#print specimen_gen_SizeSplitTest_WT_0__SpecimenTest_Correctness_SizeSplitTest_SizeSplitTest
