@@ -73,7 +73,7 @@ register_option specimen.emitSound : Bool := {
 
 register_option specimen.warnUnprovedLaws : Bool := {
   defValue := false
-  descr := "a law that specimen.emitSound asked for and whose proof fails is a \
+  descr := "a law that specimen.emitSound or specimen.emitComplete asked for and whose proof fails is a \
     warning rather than an error (the derivation's workers are declared either way)"
 }
 
@@ -157,7 +157,8 @@ register_option specimen.splitFloors : String := {
     `W.complete` (every derivation is produced at every large enough size) and a
     `BacktrackGenForComplete` instance, relative to the `BacktrackGenForComplete` and
     `ArbitrarySizedComplete` instances of what it calls. Its instances then run their workers at fuel
-    `size + 1` rather than `specimen.fuel`. Requires `import Specimen.Correctness.CompleteOf`. -/
+    `size + 1` rather than `specimen.fuel`. Requires `import Specimen.Correctness.CompleteOf`. Without `specimen.emitBasalt` or
+    `specimen.autoDeriveDeps` it is an error, not a no-op. -/
 register_option specimen.emitComplete : Bool := {
   defValue := false
   descr := "prove derived generators complete (needs Specimen.Correctness.CompleteOf)"

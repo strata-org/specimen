@@ -2633,6 +2633,9 @@ def emitSpecComponents
   if Lean.Option.get (← getOptions) specimen.emitSound && !basalt then
     throwError "specimen.emitSound has no effect without specimen.emitBasalt: the laws are about the \
       Basalt reading of the derived code. Set specimen.emitBasalt, or turn specimen.emitSound off."
+  if Lean.Option.get (← getOptions) specimen.emitComplete && !basalt then
+    throwError "specimen.emitComplete has no effect without specimen.emitBasalt: the laws are about the \
+      Basalt reading of the derived code. Set specimen.emitBasalt, or turn specimen.emitComplete off."
   let deferSound := Lean.Option.get (← getOptions) specimen.deferSound
   let dispatch (c : SoundCall) (names : Array Name) : CommandElabM Unit :=
     if deferSound then modifyEnv (specimenSoundCallsExt.addEntry · c) else runSoundCall c names
@@ -3557,6 +3560,9 @@ def elabDeriveMutual : CommandElab := fun stx => do
         if Lean.Option.get (← getOptions) specimen.emitSound then
           throwError "specimen.emitSound has no effect without specimen.autoDeriveDeps: the derivation \
             without it emits no laws. Set specimen.autoDeriveDeps, or turn specimen.emitSound off."
+        if Lean.Option.get (← getOptions) specimen.emitComplete then
+          throwError "specimen.emitComplete has no effect without specimen.autoDeriveDeps: the derivation \
+            without it emits no laws. Set specimen.autoDeriveDeps, or turn specimen.emitComplete off."
         let siblings := specMeta.toList
         let mut defCmds : Array (TSyntax `command) := #[]
         let mut instCmds : Array (TSyntax `command) := #[]
