@@ -1651,6 +1651,11 @@ def unboundedSteps (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry)
     pure (if (← unboundedDep memo depKey args) then 1 else 0)
   | _ => pure 0
 
+/-- A search through a producer that invents its output is generate-and-test.
+    Another mode of the same relation counts as recursion. -/
+def producingFabrication (key dep : SpecKey) (memo : Std.HashMap SpecKey MemoEntry) : Nat :=
+  if dep.inductiveName != key.inductiveName && Specimen.storedInvention memo[dep]? then 1 else 0
+
 def budgetAwareStepScorer : StepScorer BudgetAwareScore := fun key memo inputVars step => do
   let s ← budgetAwareStepScorer₀ key memo inputVars step
   let unbounded ← unboundedSteps key memo step
@@ -1689,25 +1694,15 @@ where budgetAwareStepScorer₀ : StepScorer BudgetAwareScore := fun key memo inp
         else match memo[depKey]? with
           | some (.done depSched) => (Score.unwrap BudgetAwareScore depSched.score).density
           | _ => .Partial
-    -- Fabrication propagation. Producing an output via a sub-relation and then
-    -- confirming it downstream is a generate-and-test; over a recursive/unbounded
-    -- domain that search is unbounded. We detect it by reading the *producer*
-    -- (enumerator) mode's own `fabrication` count rather than proxying via
-    -- `density == .Total`: a fabricator like `HasAttrInRecord ∃ a` fabricates one
-    -- output (the record type) yet also runs checks, so its aggregate density is
-    -- `.Checking`, not `.Total` — the density proxy misses it, but its
-    -- `fabrication` field is already nonzero. Look this up in `.Enumerator` mode
-    -- (the parent's `deriveSort` would query a non-producing key). `.Rec/.MutRec`
-    -- self-calls are legitimate recursion, not fabrication.
     let producingFab : Nat := match src with
-      | .Rec .. | .MutRec .. => 0
       | .NonRec (indName, _) =>
-        let enumKey : SpecKey := { inductiveName := indName, outputIndices := outputIdxs, deriveSort := .Enumerator }
-        match memo[enumKey]? with
-        -- Fabricated if the producer invents the value it is asked for. Another mode of the same
-        -- relation counts as recursion, like `.Rec`.
-        | some (.done s) => if s.inventsOutput && indName != key.inductiveName then 1 else 0
-        | _ => 0
+        let enumKey : SpecKey := {
+          inductiveName := indName
+          outputIndices := outputIdxs
+          deriveSort := .Enumerator
+        }
+        producingFabrication key enumKey memo
+      | _ => 0
     let fabrication := if isChecker then producingFab else 0
     return { density := depDensity, fabrication := fabrication, locality := classifyLocality key src, varDeps := varDeps }
 

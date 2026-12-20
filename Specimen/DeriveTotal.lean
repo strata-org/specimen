@@ -890,7 +890,8 @@ def boundedSearches (sums : Name → List (SizeSummary.Fact × Name))
 
 /-- The tactics for the block's decreases: `dec` proves one, `sized` adds the size summaries' bounds,
     and the `decreasing_by` clause runs both. `simp_all` comes last since it rewrites every
-    hypothesis, the body's among them; `subst_vars` only when `omega` alone fails. -/
+    hypothesis, the body's among them; `subst_vars` only when `omega` alone fails. A decrease none of
+    them proves is reported as a termination failure, not as the last tactic's own error. -/
 def decreasingTactics (specs : Array Ident) (sizeLemmas : List Name) :
     TermElabM (TSyntax `tactic × TSyntax `tactic × TSyntax ``Lean.Parser.Termination.decreasingBy) := do
   let dec ← `(tactic| first
@@ -909,7 +910,8 @@ def decreasingTactics (specs : Array Ident) (sizeLemmas : List Name) :
         | $dec:tactic
         | (apply Prod.Lex.left; $dec:tactic)
         | (apply Prod.Lex.right; $dec:tactic))
-    | decreasing_tactic)
+    | decreasing_tactic
+    | fail "failed to prove termination: no tactic proves this decrease")
   return (dec, sized, decBy)
 
 /-- `t` after unfolding the total worker once (at `h`, or in the goal). Simprocs are off: they would
@@ -994,6 +996,9 @@ def iffCmd (m : Member) (x : MemberStx) : TermElabM (TSyntax `command) := do
   if m.enum then
     `(command| theorem $lawId:ident $bs* : $(x.call) ↔ $(x.rhs) :=
       ⟨$mpId $ins* $kontId, fun ⟨$outs,*, hr, hk⟩ => $mprId $ins* $kontId $outs* hr hk⟩)
+  else if specimen.testBreakTotalLaw.get (← getOptions) then
+    `(command| theorem $lawId:ident $bs* : $(x.call) ↔ $(x.rhs) := by
+      fail "specimen.testBreakTotalLaw")
   else `(command| theorem $lawId:ident $bs* : $(x.call) ↔ $(x.rhs) := ⟨$mpId $ins*, $mprId $ins*⟩)
 
 /-- A member's instance: `Decidable` for a checker, `TotalFor` for an enumerator (of its outputs'
@@ -1668,12 +1673,13 @@ def certIndependent (msg : String) : Bool :=
     msg.startsWith "Tactic `assumption` failed"
 
 /-- A rejection that is a real property of the relation, not a bug in the emitted worker or its proofs:
-    the mode searches an unbounded type, so no `TotalFor` or `Decidable` instance exists to find
-    (`failed to synthesize`), or Lean finds no termination argument. A failing tactic in a law's proof
-    script is not one of these: it is not `expectedFallback`, though it is `certIndependent`. -/
+    the mode searches an unbounded type, so no `TotalFor` or `Decidable` instance exists to find. A
+    failing tactic in a law's proof is not one of these, though it is `certIndependent`. Nor is a
+    termination failure: a relation with no termination argument has no candidate certificate
+    (`candidateCerts`) and never gets here, so the failure is of a decrease the size-change analysis
+    found and the proof script missed. -/
 def expectedFallback (msg : String) : Bool :=
-  msg.startsWith "failed to synthesize" || (msg.splitOn "termination").length > 1 ||
-    (msg.splitOn "structural recursion").length > 1
+  msg.startsWith "failed to synthesize"
 
 /-- Derive the total workers of a component's checkers and enumerators that can have them
     (`specimen.emitTotal`). `comp` is the component, each key with its worker's name and schedule;
@@ -1706,6 +1712,10 @@ def deriveTotals (comp : Array (SpecKey × Name × InductiveSchedule))
   let ns ← getCurrNamespace
   let saved ← get
   let mut why : Array String := #[]
+  -- The first error of the last candidate tried. The errors after it are often its consequences (the
+  -- laws of a worker that was not declared); and the candidates before it are cheaper certificates,
+  -- which commonly fail on termination where a later one does not.
+  let mut last : Option String := none
   for cert in certs do
     elabBlock ms (← liftTermElabM (blockCmds env ms cert sums attrKind)) !(cert matches .none)
     let env' ← getEnv
@@ -1717,17 +1727,18 @@ def deriveTotals (comp : Array (SpecKey × Name × InductiveSchedule))
       return
     let msgs ← errs.mapM (·.data.toString)
     why := why ++ (msgs.take 3).toArray
+    last := msgs.head?
     set saved
     if msgs.any certIndependent then break
   let reason := m!"Lean rejected every candidate: {("; ".intercalate why.toList).take 600}"
   fallBack reason
   -- Silent by default would turn total workers back into fuelled ones without a word, when the
-  -- emitted worker or its proof script is wrong. But some rejections are expected (`expectedFallback`:
-  -- an unbounded type searched, or no termination argument). Those stay under `specimen.reportTotal`;
-  -- a first error of any other kind (an unknown identifier, a type mismatch, a tactic failing in a
-  -- law's proof) is a bug and warns.
-  if let some first := why[0]? then
-    unless expectedFallback first do
-      logWarning m!"specimen.emitTotal: {blockNames ms}: no total workers ({reason})"
+  -- emitted worker or its proof script is wrong. An expected rejection (`expectedFallback`) stays
+  -- under `specimen.reportTotal`; any other (an unknown identifier, a type mismatch, a tactic failing
+  -- in a law's proof, a decrease not proved) is a bug and warns.
+  if let some err := last then
+    unless expectedFallback err do
+      logWarning m!"specimen.emitTotal: {blockNames ms}: no total workers (Lean rejected every candidate, \
+        the last with: {err.take 600})"
 
 end Specimen.DeriveTotal
