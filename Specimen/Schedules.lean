@@ -91,6 +91,12 @@ inductive ScheduleStep
   | Match : Explicit → Name → Pattern → ScheduleStep
   deriving Repr, BEq
 
+/-- Names that a pattern binds. -/
+partial def varsInPattern : Pattern → List Name
+  | .UnknownPattern n => [n]
+  | .CtorPattern _ args => args.flatMap varsInPattern
+  | .LitPattern _ => []
+
 /-- Pretty-print a ConstructorExpr in readable form -/
 partial def ppConstructorExpr : ConstructorExpr → String
   | .Unknown name => name.toString
@@ -539,6 +545,12 @@ structure SpecScore where
 
 instance : Inhabited SpecScore := ⟨{}⟩
 
+/-- A mode property's value, type-erased (`Specimen.ModeProperty`). -/
+structure PropVal where
+  val : Dynamic
+
+instance : Repr PropVal := ⟨fun _ _ => "<property>"⟩
+
 /-- A complete derivation plan for one inductive at one output mode.
     Analogous to QuickChick's `inductive_schedule`. -/
 structure InductiveSchedule where
@@ -560,11 +572,14 @@ structure InductiveSchedule where
   derivationTimeUs : Nat := 0
   /-- Per-constructor stats: (name, time in μs, schedules considered, score) -/
   ctorStats : List (Name × Nat × Nat × Score) := []
+  /-- Mode property values computed for this schedule (`Specimen.ModeProperty`), by property name. -/
+  props : List (Name × PropVal) := []
   deriving Repr
 
 /-- Result of deriving a schedule, stored in the dependency memo. -/
 inductive MemoEntry
-  | inProgress  -- derivation started, cycle detection
+  /-- A search in progress. A refreshed mode retains its previously settled properties. -/
+  | inProgress (previousProps : List (Name × PropVal))
   | done (indSched : InductiveSchedule)
   | failed (msg : String)
   deriving Repr
@@ -728,6 +743,11 @@ initialize memoCycleRoots : IO.Ref (Std.HashSet SpecKey) ← IO.mkRef {}
 /-- When set, scorers read every provisional entry optimistically (a bound on completions). -/
 initialize memoBoundMode : IO.Ref Bool ← IO.mkRef false
 
+/-- The output-invention values (`Specimen.inventsOutput`) each mode's scoring read, by the mode whose
+value was read. A value read before that mode was derived, or while it was in progress in a cycle, can
+turn out wrong; the reader is then scored again (`settleModes`). -/
+initialize inventionReads : IO.Ref (Std.HashMap SpecKey (Std.HashMap SpecKey (List Bool))) ← IO.mkRef {}
+
 /-- Forget every derivation's provenance. The refs outlive a command (and the language server's
 re-elaboration), so each fresh memo starts with this: provenance read from another command's memo would
 flag this one's entries provisional, and `cycleFixpoint` would re-derive the other command's keys. -/
@@ -737,6 +757,7 @@ def resetMemoProvenance : IO Unit := do
   memoLowestProvisionalRead.set 1000000000
   memoCycleLow.set {}
   memoCycleRoots.set {}
+  inventionReads.set {}
 
 /-- The folds `precomputeWeight` made so far, by their input (the weight term, names to unfold and
 binders, printed): the same constructor's weight recurs in every mode of its relation. Its key is the
@@ -755,7 +776,7 @@ def resetDerivationCaches : IO Unit := do
 /-- Record a read of `key`'s entry; `true` if it is provisional (in progress or cycle-dependent). -/
 def recordMemoRead (memo : Std.HashMap SpecKey MemoEntry) (key : SpecKey) : IO Bool := do
   match memo[key]? with
-  | some .inProgress =>
+  | some (.inProgress _) =>
     if let some d := (← memoInProgressDepth.get)[key]? then
       memoLowestProvisionalRead.modify (min · d)
     return true
