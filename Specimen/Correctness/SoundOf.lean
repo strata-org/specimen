@@ -569,21 +569,19 @@ initialize specimenSoundHook.set <| some fun gens sounds => do
     if Lean.Option.get (← getOptions) specimen.parallelProofs then
       if ← proveSoundParallel items facts then return
     liftTermElabM <| proveSound items facts
-  let saved ← get
-  try attempt relevant
-  catch e =>
-    -- `relevantTaggedFacts` follows the workers and any definition whose type is a producer class (an
-    -- instance, or a helper that one calls). A producer reached by another route is not seen, and its
-    -- facts are left out: with the facts restricted a proof can fail that would succeed, slowly, with
-    -- all of them. Try those before calling the law unproved.
-    let failure := e
-    set saved
-    try
-      if relevant.size < all.size then attempt all else throw failure
-    catch e' =>
-      timerLog s!"    sound error: {(← e'.toMessageData.toString).take 1500}"
-      logUnprovedLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved \
-        sound: {e'.toMessageData}"
+  provingLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved sound"
+      (onFail := fun e => do
+        timerLog s!"    sound error: {(← e.toMessageData.toString).take 1500}") do
+    if relevant.size == all.size then
+      attempt relevant
+    else
+      -- A producer reached through a definition of a different type can be missed by the
+      -- dependency walk. Retry with all tagged facts, retaining the final attempt's diagnostics.
+      let saved ← get
+      try attempt relevant
+      catch _ =>
+        set saved
+        attempt all
 
 syntax soundItem := ident " for " ident " outputs " "[" num,* "]"
 syntax "#specimen_sound " "[" soundItem,* "]" (" using " "[" term,* "]")? : command
