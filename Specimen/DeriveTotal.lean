@@ -1522,15 +1522,15 @@ def collectMembers (comp : Array (SpecKey × Name × InductiveSchedule))
     if env.contains (ns ++ lawName w enum) || env.contains (lawName w enum) then continue
     -- a relation that is a definition (`LT.lt`) is derived through what it unfolds to
     let some (.inductInfo indInfo) := env.find? key.inductiveName | continue
-    -- An enumerator's values live in its monad `Gₘ : Type → Type`: a relation over `Sort u` (`Eq`)
-    -- cannot have one.
+    -- An enumerator's values live in its monad `Gₘ : Type → Type`: a relation with an argument whose
+    -- type is in `Sort u`, so possibly a proposition (`Eq`'s `a b : α`), cannot have one. An argument
+    -- `p : Prop` is not such a one (its type, `Prop`, is in `Type`); `modeBinders` turns it down, for
+    -- checkers too.
     if enum then
       let sortParam ← liftTermElabM <| forallTelescopeReducing indInfo.type fun xs _ => xs.anyM fun x => do
-        match ← whnf (← inferType x) with
-        | .sort l => return !(l.isSucc || l.isNeverZero)
-        | _ => return false
+        return !(← instantiateLevelMVars (← getLevel (← inferType x))).isNeverZero
       if sortParam then
-        report m!"{modeName key}: no total {sortName enum} (a type parameter in `Sort u`, not `Type u`)"; continue
+        report m!"{modeName key}: no total {sortName enum} (an argument whose type is in `Sort u`, not `Type u`)"; continue
     let rewrite (steps : List ScheduleStep) := (rewriteMutualCalls steps siblings).map fun
       | .Check (.Rec _ args) pol => .Check (.Rec w args) pol
       | .SuchThat vs (.Rec _ args) ps => .SuchThat vs (.Rec w args) ps
