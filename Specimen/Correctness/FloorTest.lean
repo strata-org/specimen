@@ -41,8 +41,9 @@ scoped derive_mutual generator (fun τ => ∃ t, HasTy t τ)
 end Uniform
 
 namespace Floors
+-- `μ` at `HasTy`'s type argument (position 1); only for this namespace.
+local size_floor HasTy using μ reading [1]
 set_option specimen.sizeSplit true in
-set_option specimen.splitFloors "Specimen.Correctness.FloorTest.HasTy:Specimen.Correctness.FloorTest.μ" in
 scoped derive_mutual generator (fun τ => ∃ t, HasTy t τ)
 end Floors
 

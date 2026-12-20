@@ -19,6 +19,7 @@ import Specimen.DeriveConstrainedProducer
 import Specimen.Schedules
 import Specimen.DeriveSchedules
 import Specimen.MExp
+import Specimen.SizeFloors
 import Specimen.LazyRoseTree
 import Specimen.SearchTree
 import Specimen.Scoring

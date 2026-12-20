@@ -66,12 +66,30 @@ scoped derive_mutual generator (fun lo hi h => ∃ t, BalBST lo hi h t)
 scoped derive_mutual generator (fun lo hi h => ∃ t, AVL lo hi h t)
 end Div
 
+namespace Depth
+set_option specimen.depthBudget true in
+scoped derive_mutual generator (fun lo hi h => ∃ t, BalBST lo hi h t)
+set_option specimen.depthBudget true in
+scoped derive_mutual generator (fun lo hi h => ∃ t, AVL lo hi h t)
+end Depth
+
 namespace Uniform
 set_option specimen.sizeSplit true in
 scoped derive_mutual generator (fun lo hi h => ∃ t, BalBST lo hi h t)
 set_option specimen.sizeSplit true in
 scoped derive_mutual generator (fun lo hi h => ∃ t, AVL lo hi h t)
 end Uniform
+
+/- A fixed reserve: half of each equal share, with the remainder randomly split.
+    Unlike derived floors, this policy does not inspect the recursive call's inputs. -/
+namespace HalfFloor
+set_option specimen.sizeSplit true in
+set_option specimen.splitFloor 500 in
+scoped derive_mutual generator (fun lo hi h => ∃ t, BalBST lo hi h t)
+set_option specimen.sizeSplit true in
+set_option specimen.splitFloor 500 in
+scoped derive_mutual generator (fun lo hi h => ∃ t, AVL lo hi h t)
+end HalfFloor
 
 namespace Derived
 set_option specimen.sizeSplit true in
@@ -85,11 +103,12 @@ scoped derive_mutual generator (fun lo hi h => ∃ t, AVL lo hi h t)
 end Derived
 
 namespace Hand
+-- Hand-written floors, at the relations' arguments lo, hi and h; only for this namespace.
+local size_floor BalBST using need reading [0, 1, 2]
+local size_floor AVL using needAVL reading [0, 1, 2]
 set_option specimen.sizeSplit true in
-set_option specimen.splitFloors "BalBSTTest.BalBST:BalBSTTest.need" in
 scoped derive_mutual generator (fun lo hi h => ∃ t, BalBST lo hi h t)
 set_option specimen.sizeSplit true in
-set_option specimen.splitFloors "BalBSTTest.AVL:BalBSTTest.needAVL" in
 scoped derive_mutual generator (fun lo hi h => ∃ t, AVL lo hi h t)
 end Hand
 

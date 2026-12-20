@@ -5,6 +5,7 @@ Authors: AWS
 -/
 
 -- Common definitions for snapshot tests
+import SpecimenTest.RequirementsTest
 import SpecimenTest.CommonDefinitions.BinaryTree
 import SpecimenTest.CommonDefinitions.FunctionCallInConclusion
 import SpecimenTest.CommonDefinitions.ListRelations

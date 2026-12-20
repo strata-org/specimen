@@ -1,0 +1,42 @@
+diff --git a/Basalt/Walk/Entry.lean b/Basalt/Walk/Entry.lean
+index 4c87fec..9fd81fb 100644
+--- a/Basalt/Walk/Entry.lean
++++ b/Basalt/Walk/Entry.lean
+@@ -55,8 +55,12 @@ computed, the proof of the inequality, and the goals the walk left. `O` is the o
+ def computeBound (extras : Array Term) (obs : Name) (lower : Bool) (g post : Expr) :
+     TermElabM (Expr × Expr × List MVarId) := do
+   let gTy ← instantiateMVars (← inferType g)
++  let obsExpr ← match (← getConstInfo obs).levelParams with
++    | [] => pure (mkConst obs)
++    | [_] => pure (mkConst obs [← getDecLevel gTy])
++    | _ => mkConstWithFreshMVarLevels obs
+   let spec := mkApp (← mkAppOptM ``Obs.spec #[none, none, none, none, none, none,
+-    some (mkConst obs [← getDecLevel gTy]), none, some g]) post
++    some obsExpr, none, some g]) post
+   let b ← mkFreshExprMVar (← inferType spec)
+   let pf ← mkFreshExprMVar (← if lower then mkAppM ``LE.le #[b, spec] else mkAppM ``LE.le #[spec, b])
+   let rest ← walk extras pf.mvarId!
+diff --git a/BasaltTest/Walk/ObservationUniverses.lean b/BasaltTest/Walk/ObservationUniverses.lean
+new file mode 100644
+index 0000000..275e2cf
+--- /dev/null
++++ b/BasaltTest/Walk/ObservationUniverses.lean
+@@ -0,0 +1,18 @@
++import Basalt.Laws
++import Basalt.Walk.Entry
++
++/-! The walker accepts observations with zero or one universe parameters. -/
++
++namespace ObservationUniversesTest
++
++def natObs : Obs SPMF (WP Mix.demonic) := SPMF.alwaysObs
++
++example : natObs.spec (pure 3 : SPMF Nat) (fun n => n = 3) := by
++  walk
++  rfl
++
++example : SPMF.alwaysObs.spec (pure 3 : SPMF Nat) (fun n => n = 3) := by
++  walk
++  rfl
++
++end ObservationUniversesTest

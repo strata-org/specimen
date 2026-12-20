@@ -105,10 +105,23 @@ initialize specimenEnumSoundHook :
     IO.Ref (Option (Array Name → Array Name → Elab.Command.CommandElabM Unit)) ←
   IO.mkRef none
 
-/-- When true, a derived **generator** emitted against Basalt (`specimen.emitBasalt`) shares a rule's
-    size budget among its size-consuming calls by drawing a split (`Specimen.SizeSplit.drawEven`: each
-    call its floor, the remainder uniformly over its compositions) instead of handing each the quotient
-    `size' / k`. Enumerators and checkers always divide. See `specimen.splitFloor`. -/
+/-- Narrow Nat interval draws using proved necessary bounds for both recursive children. -/
+register_option specimen.intervalFloors : Bool := {
+  defValue := false
+  descr := "tighten certified Nat interval draws using necessary capacity floors of recursive children"
+}
+
+initialize Lean.registerTraceClass `specimen.intervalFloors
+
+/-- Use depth rather than an additive size budget in Basalt generators. Each child receives the
+    full remaining budget. Overrides `sizeSplit`; incompatible with additive `deriveFloors`. -/
+register_option specimen.depthBudget : Bool := {
+  defValue := false
+  descr := "in Basalt generators, give every recursive child the full remaining depth budget"
+}
+
+/-- Share a Basalt generator's size budget by drawing a split instead of equal division.
+    Enumerators and checkers always divide. See `specimen.splitFloor`. -/
 register_option specimen.sizeSplit : Bool := {
   defValue := false
   descr := "in Basalt generators, draw a split of the size budget among recursive calls"
@@ -121,17 +134,17 @@ register_option specimen.splitFloor : Nat := {
   descr := "under specimen.sizeSplit, per-mille of the equal share guaranteed to each call"
 }
 
-/-- Under `specimen.sizeSplit`, floor functions for relations' recursive calls, as
-    `"Rel:floorFn,…"`: a rule's call to `Rel` is guaranteed `floorFn` at the call's inputs, the least
-    size it can succeed at, and the rest of the size is split uniformly. -/
-register_option specimen.splitFloors : String := {
-  defValue := ""
-  descr := "under specimen.sizeSplit, per-relation floor functions of a call's inputs: Rel:fn,…"
+/-- The iteration `W.floor` reads of a block's fixpoint floors (`Specimen.DeriveFloors.fixFloorCmds`),
+    for reading the floor directly. Generation does not read it: a size split or a key cut reads the
+    iteration past the number it compares the floor with, which decides exactly. -/
+register_option specimen.floorFuel : Nat := {
+  defValue := 32
+  descr := "iterations of a mutual block's fixpoint floors under specimen.deriveFloors"
 }
 
 /-- Under `specimen.sizeSplit`, derive each generator worker's floor function `W.floor` from its
     schedules (`Specimen.DeriveFloors`) and guarantee each of a rule's calls to it its floor. Off by
-    default; a relation's `specimen.splitFloors` entry takes precedence. -/
+    default; a floor registered for the called relation with `size_floor` takes precedence. -/
 register_option specimen.deriveFloors : Bool := {
   defValue := false
   descr := "under specimen.sizeSplit, derive each generator's floor function and use it in the split"

@@ -1056,7 +1056,7 @@ def deriveConstrainedProducer
         | some result =>
           let schedule := result.schedule
           let (subProducer, instances) ← StateT.run (s := #[]) (do
-            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) outputType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName) (targetInductive := inductiveName)
+            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) outputType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName) (targetInductive := inductiveName) (targetOutputIndices := outputNamesTypesIndices.map (fun (_, _, i) => i))
             MExp.mexpToTSyntax mexp deriveSort)
 
           requiredInstances := requiredInstances ++ instances
@@ -1124,10 +1124,12 @@ private def compileWeightedProducer
     (weightFnIdent : Ident) (modifierIdent : Option Ident)
     (ctorName : Name) (outputIndices : List Nat)
     (badness : Float) (isRecursive : Bool)
-    (freshSize' numBaseLit numRecLit : TSyntax `term) : TermElabM (TSyntax `term) := do
+    (freshSize' numBaseLit numRecLit : TSyntax `term)
+    (mutualTargets : List (Name × Name × List Nat) := []) : TermElabM (TSyntax `term) := do
   let (subProducer, _) ← StateT.run (s := #[]) (do
     let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) outputType
-      (fuelPrimeName := fuelPrimeName) (sizePrimeName := sizePrimeName) (targetInductive := targetInductive)
+      (fuelPrimeName := fuelPrimeName) (sizePrimeName := sizePrimeName) (targetInductive := targetInductive) (targetOutputIndices := outputIndices)
+      (mutualTargets := mutualTargets)
     MExp.mexpToTSyntax mexp deriveSort)
   -- Bake badness as a per-mille `Nat` literal (host-side conversion) so the emitted
   -- weight application reduces in the kernel; see `Scoring.scaleBadness`.
@@ -1448,6 +1450,8 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
   let key := indSched.key
   let indInfo ← getConstInfoInduct key.inductiveName
   let indLevels := indInfo.levelParams.map (Level.param ·)
+  -- Each sibling worker with the relation it generates for and that relation's output positions.
+  let mutualTargets := siblings.map fun (ind, outs, aux, _) => (aux, ind, outs)
   -- Get arg types using getCorrectTypes (handles dependent types like Eq's α correctly)
   let numArgs := (← getComponentsOfArrowType indInfo.type).size - 1
   let argNames := (List.range numArgs).map (fun i => indSched.argNames.getD i (Name.mkSimple s!"arg_{i}"))
@@ -1517,6 +1521,7 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
       let term ← compileWeightedProducer (rewrittenSteps, sort) outputType key.deriveSort
         freshFuelPrimeName freshSizePrimeName key.inductiveName
         weightFnIdent modifierIdent ctorName key.outputIndices (lookupCtorBadness ctorName) isRec freshSize' numBaseLit numRecLit
+        mutualTargets
       let term ← guardIf key.deriveSort rewrittenSteps term
       if isRec then
         recursiveProducers := recursiveProducers.push term
@@ -1529,6 +1534,7 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
       let term ← compileWeightedProducer (rewriteSchedule steps, sort) outputType key.deriveSort
         freshFuelPrimeName freshSizePrimeName key.inductiveName
         weightFnIdent modifierIdent ctorName key.outputIndices (lookupCtorBadness ctorName) true freshSize' numBaseLit numRecLit
+        mutualTargets
       recursiveProducers := recursiveProducers.push (← guardIf key.deriveSort (rewriteSchedule steps) term)
       if let some t ← truncationBranch key.deriveSort (rewriteSchedule steps) outputType freshFuelPrimeName
           key.inductiveName then
@@ -1953,7 +1959,8 @@ def deriveConstrainedProducerParts
   (constrainingInductive : Name) (inductiveLevels : List Level)
   (constrArgs : Array Expr) (deriveSort : DeriveSort)
   (scheduleRewriter : List ScheduleStep → List ScheduleStep := id)
-  (recFnNameOverride : Option Name := none) :
+  (recFnNameOverride : Option Name := none)
+  (mutualTargets : List (Name × Name × List Nat) := []) :
   TermElabM (TSyntax `term × TSyntax `term × Array Name × TSyntaxArray `term × Array Expr × LocalContext × Name × List Level × ProducerSort) := do
   let producerSort := convertDeriveSortToProducerSort deriveSort
   -- Identify which argument positions are outputs (to be generated)
@@ -2038,7 +2045,7 @@ def deriveConstrainedProducerParts
           let rewrittenSteps := scheduleRewriter scheduleSteps
           let schedule := (rewrittenSteps, scheduleSort)
           let (subProducer, requiredInsts) ← StateT.run (s := #[]) (do
-            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) _outputType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName) (targetInductive := inductiveName)
+            let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) _outputType (fuelPrimeName := freshFuelPrimeName) (sizePrimeName := freshSizePrimeName) (targetInductive := inductiveName) (targetOutputIndices := outputNamesTypesIndices.map (fun (_, _, i) => i)) (mutualTargets := mutualTargets)
             MExp.mexpToTSyntax mexp deriveSort)
           if !requiredInsts.isEmpty then
             let outputIdxsStr := outputNamesTypesIndices.map (fun (n, _, i) => s!"{n}@{i}")
@@ -2390,7 +2397,44 @@ def compileSpecComponents (components : List (List SpecKey))
     -- The component's floor functions first (`specimen.deriveFloors`): its workers' splits call them.
     if Lean.Option.get (← getOptions) specimen.deriveFloors && Lean.Option.get (← getOptions) specimen.sizeSplit
         && Lean.Option.get (← getOptions) specimen.emitBasalt then
+      -- The block's floors as a least fixpoint (`DeriveFloors.fixFloorCmds`), where the structural
+      -- floors below would drop a call: into a sibling, or at the inputs the rule was called at.
+      let block := compMeta.filterMap fun (key, globalName) =>
+        match finalMemo[key]? with
+        | some (.done indSched) =>
+          if indSched.alreadyExists || key.deriveSort != .Generator then none else some (indSched, globalName)
+        | _ => none
+      let mut fixed := false
+      if !block.isEmpty then
+        if let some ws ← liftTermElabM (Specimen.DeriveFloors.fixWorkers block compSiblings) then
+          if Specimen.DeriveFloors.needsFix ws then
+            let fuel := Lean.Option.get (← getOptions) specimen.floorFuel
+            let cmds ← liftTermElabM (Specimen.DeriveFloors.fixFloorCmds ws fuel)
+            let saved ← get
+            for cmd in cmds do elabCommand cmd
+            unless (← get).messages.hasErrors do
+              for fw in ws do
+                for n in [fw.name ++ `floorFix ++ `eq_def, fw.name ++ `floor ++ `eq_def] do
+                  elabCommand (← `(command| example := @$(mkIdent n)))
+            if (← get).messages.hasErrors && !saved.messages.hasErrors then
+              let errs := (← get).messages.toList.filter (·.severity == .error) |>.drop
+                (saved.messages.toList.filter (·.severity == .error)).length
+              let why ← errs.mapM (·.data.toString)
+              set saved
+              logWarning m!"specimen.deriveFloors: the fixpoint floors of {ws.map (·.name)} did not \
+                elaborate ({"; ".intercalate why}); using structural floors"
+            else
+              fixed := true
+              -- recorded by the names the workers were declared under
+              let resolve (w : Name) : CommandElabM Name := do
+                let env ← getEnv
+                let ns ← getCurrNamespace
+                return if env.contains (w ++ `floor) then w else ns ++ w
+              for e in Specimen.DeriveFloors.fixFloorEntries ws do
+                let e := { e with worker := ← resolve e.worker, block := ← e.block.mapM resolve }
+                modifyEnv (Specimen.FloorRegistry.fixFloorExt.addEntry · e)
       for (key, globalName) in compMeta do
+        if fixed then break
         let some (.done indSched) := finalMemo[key]? | continue
         if indSched.alreadyExists || key.deriveSort != .Generator then continue
         let tF0 ← IO.monoNanosNow
@@ -3436,6 +3480,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
             let e ← elabTerm termStx .none
             withParsedDerivingArgs e fun args outVars outTypes indName indLevels indArgs => do
               let parts ← deriveConstrainedProducerParts args outVars outTypes indName indLevels indArgs .Generator rewriter (some globalName)
+                (siblings.map fun (ind, outs, aux, _) => (aux, ind, outs))
               let (baseProducers, inductiveProducers, freshenedOutputNames, freshArgIdents, outputTypes, localCtx, _, inductiveLevels, producerSort) := parts
               mkConstrainedProducerMutualPieces baseProducers inductiveProducers
                 indName inductiveLevels freshArgIdents freshenedOutputNames.toList

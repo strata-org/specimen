@@ -9,6 +9,7 @@ import Specimen.Schedules
 import Specimen.UnificationMonad
 import Specimen.Idents
 import Specimen.Utils
+import Specimen.FloorRegistry
 
 namespace MExp
 
@@ -662,22 +663,45 @@ def truncationToMExp (steps : List ScheduleStep) (defFuel : MExp) (recType : Exp
 
 
 
+/-- `e` as `x + c` for a literal `c`: `x` itself, a successor of it, or a literal added to it. -/
+partial def keyOffset (x : Name) (e : ConstructorExpr) : Option Nat :=
+  let natLit? : ConstructorExpr → Option Nat := fun
+    | .Lit (.natVal c) => some c
+    | .FuncApp ``OfNat.ofNat [_, .Lit (.natVal c), _] => some c
+    | _ => none
+  match e with
+  | .Unknown v => if v == x then some 0 else none
+  | .Ctor ``Nat.succ [a] | .FuncApp ``Nat.succ [a] => (· + 1) <$> keyOffset x a
+  | .FuncApp f args =>
+    if f == ``HAdd.hAdd || f == ``Nat.add then
+      match args.reverse with
+      | b :: a :: _ => do let c ← natLit? b; let k ← keyOffset x a; pure (k + c)
+      | _ => none
+    else none
+  | _ => none
+
 /-- Converts a `Schedule` (a list of `ScheduleStep`s along with a `ScheduleSort`,
     which acts as the conclusion of the schedule) to an `MExp`.
     - `mfuel` and `defFuel` are auxiliary `MExp`s representing the fuel
       for the function we are deriving (these correspond to `size` and `initSize`
       in the QuickChick code for the derived functions)
     - `targetInductive` is the inductive we're generating for (used to detect same-type deps) -/
-def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recType : Expr) (fuelPrimeName : Name := `fuel') (sizePrimeName : Name := `size') (targetInductive : Name := `_unknown) : CompileScheduleM MExp := do
+def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recType : Expr) (fuelPrimeName : Name := `fuel') (sizePrimeName : Name := `size') (targetInductive : Name := `_unknown) (targetOutputIndices : List Nat := [])
+    (mutualTargets : List (Name × Name × List Nat) := []) : CompileScheduleM MExp := do
   let (scheduleSteps, scheduleSort) := schedule
   -- Compute the size expression: split budget across all size-consuming calls
   -- (self-recursive, mutual, and non-recursive calls to the same inductive)
   let numSizeCalls := Schedules.countSizeConsumingCalls targetInductive scheduleSteps
+  let depth := Lean.Option.get (← getOptions) specimen.depthBudget &&
+    Lean.Option.get (← getOptions) specimen.emitBasalt &&
+    scheduleSort matches .ProducerSchedule .Generator _
+  if depth && Lean.Option.get (← getOptions) specimen.deriveFloors then
+    throwError "specimen.depthBudget cannot use additive specimen.deriveFloors; disable deriveFloors"
   let sizeExpr : MExp :=
-    if numSizeCalls ≤ 1 then .MId sizePrimeName
+    if depth || numSizeCalls ≤ 1 then .MId sizePrimeName
     else .MApp .allExplicit (.MConst ``Nat.div) [.MId sizePrimeName, .MLit (.natVal numSizeCalls)]
   -- Under a budget, a generator's size-consuming calls each take their part of a drawn split.
-  let budget := numSizeCalls ≥ 2 && Lean.Option.get (← getOptions) specimen.emitBasalt &&
+  let budget := !depth && numSizeCalls ≥ 2 && Lean.Option.get (← getOptions) specimen.emitBasalt &&
     Lean.Option.get (← getOptions) specimen.sizeSplit &&
     scheduleSort matches .ProducerSchedule .Generator _
   let partsName := `__sizes
@@ -719,14 +743,9 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   -- Note that the fold composes the `MExp`, and we use `foldr` since
   -- we want the `epilogue` to be the base-case of the fold
   let basalt := Lean.Option.get (← getOptions) specimen.emitBasalt
-  -- Each call's floor, where the relation has a floor function (`specimen.splitFloors`): the function
-  -- at the call's inputs, which the steps before the split have fixed.
-  let floorFn? : Option Name := ((Lean.Option.get (← getOptions) specimen.splitFloors).splitOn ",").findSome? fun e =>
-    match e.splitOn ":" with
-    | [r, f] => if r.trimAscii.toString == targetInductive.toString then some f.trimAscii.toString.toName
-                else none
-    | _ => none
-  -- Or the derived floor of the worker called (`specimen.deriveFloors`), where it was derived.
+  -- Each size-consuming call's floor, its guaranteed share of a split size budget: the relation's
+  -- registered `size_floor`, read at the relation's own argument positions; else the derived floor of
+  -- the worker called (`specimen.deriveFloors`), at the positions it reads (`floorArgs`); else `0`.
   let derived := Lean.Option.get (← getOptions) specimen.deriveFloors
   let env ← getEnv
   let ns ← getCurrNamespace
@@ -743,28 +762,60 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
     | none => []
   let inScope (args : List ConstructorExpr) : Bool :=
     args.all fun a => (Schedules.varsInConstructorExpr a).all (!boundLater.contains ·)
-  let callFloor : ScheduleStep → MExp := fun step =>
-    match floorFn?, step with
-    | some fn, .Unconstrained _ (.Rec _ args) _ | some fn, .SuchThat _ (.Rec _ args) _ =>
-      if inScope args then .MApp .allExplicit (.MConst fn) (args.map (constructorExprToMExp .allExplicit))
+  let inputsAt (outIdxs : List Nat) (args : List ConstructorExpr) (outs : List Name) :
+      List ConstructorExpr := Id.run do
+    -- A recursive or mutual call lists only its inputs: put the outputs back at their positions.
+    let mut full := []
+    let mut ins := args
+    let mut os := outs
+    for p in List.range (args.length + outIdxs.length) do
+      if outIdxs.contains p then
+        full := full ++ [ConstructorExpr.Unknown (os.headD `_output)]; os := os.drop 1
+      else
+        full := full ++ [ins.headD (ConstructorExpr.Unknown `_input)]; ins := ins.drop 1
+    return full
+  -- A size-consuming call: the worker called, its relation and output positions, its inputs and
+  -- the variables it binds.
+  let sizedCall : ScheduleStep → Option (Name × Name × List Nat × List ConstructorExpr × List Name) := fun
+    | .Unconstrained v (.Rec f args) _ => some (f, targetInductive, targetOutputIndices, args, [v])
+    | .SuchThat vs (.Rec f args) _ => some (f, targetInductive, targetOutputIndices, args, vs.map (·.1))
+    | .Unconstrained v (.MutRec f args) _ => do
+      let (_, rel, outs) ← mutualTargets.find? (·.1 == f); pure (f, rel, outs, args, [v])
+    | .SuchThat vs (.MutRec f args) _ => do
+      let (_, rel, outs) ← mutualTargets.find? (·.1 == f); pure (f, rel, outs, args, vs.map (·.1))
+    | _ => none
+  -- A floor applied to its arguments. A block's fixpoint floor (`W.floor := W.floorFix F`) is read
+  -- at iteration `size' + 1` instead: every call into the block costs one, so iteration `k` is at
+  -- least `min floor k`, and a split of `size'` (`SizeSplit.draw`) only tells floors apart up to
+  -- `size' + 1`. The split is then the one the least fixpoint itself gives, whatever its depth.
+  let sizeFuel : MExp := .MApp .allExplicit (.MConst ``Nat.succ) [.MId sizePrimeName]
+  let floorAt (floor : Name) (fuel : MExp) (args : List ConstructorExpr) : MExp :=
+    let args := args.map (constructorExprToMExp .allExplicit)
+    match Specimen.FloorRegistry.fixIterate? env ns floor with
+    | some fix => .MApp .allExplicit (.MConst fix) (fuel :: args)
+    | none => .MApp .allExplicit (.MConst floor) args
+  let registeredFloor (step : ScheduleStep) : Option MExp := do
+    let (_, rel, outIdxs, args, outs) ← sizedCall step
+    let entry ← Specimen.FloorRegistry.sizeFloor? env rel
+    pure <| if entry.floorPos.any outIdxs.contains then .MLit (.natVal 0) else
+      let full := inputsAt outIdxs args outs
+      let fargs := entry.floorPos.filterMap (full[·]?)
+      if fargs.length == entry.floorPos.length && inScope fargs then floorAt entry.floor sizeFuel fargs
       else .MLit (.natVal 0)
-    | none, .Unconstrained _ (.Rec f args) _ | none, .SuchThat _ (.Rec f args) _
-    | none, .Unconstrained _ (.MutRec f args) _ | none, .SuchThat _ (.MutRec f args) _ =>
-      -- at the positions the floor reads (`floorArgs`), the others irrelevant to it
-      let fl := if env.contains (f ++ `floor) then f else ns ++ f
-      let args := match Specimen.floorArgPositions env fl with
-        | some ps => ps.filterMap fun j => args[j]?
-        | none => args
-      if derived && hasFloor f && inScope args then
-        .MApp .allExplicit (.MConst (f ++ `floor)) (args.map (constructorExprToMExp .allExplicit))
-      else .MLit (.natVal 0)
-    | _, _ => .MLit (.natVal 0)
+  let derivedFloor (step : ScheduleStep) : Option MExp := do
+    let (f, _, _, args, _) ← sizedCall step
+    guard (derived && hasFloor f)
+    -- at the positions the floor reads (`floorArgs`), the others irrelevant to it
+    let fl := if env.contains (f ++ `floor) then f else ns ++ f
+    let args := match Specimen.floorArgPositions env fl with
+      | some ps => ps.filterMap fun j => args[j]?
+      | none => args
+    pure <| if inScope args then floorAt (f ++ `floor) sizeFuel args else .MLit (.natVal 0)
+  let callFloor (step : ScheduleStep) : MExp :=
+    (registeredFloor step <|> derivedFloor step).getD (.MLit (.natVal 0))
   let uniformFloor := Lean.Option.get (← getOptions) specimen.splitFloor
-  let anyFloor := floorFn?.isSome || (derived && (scheduleSteps.filter isSizeConsuming).any fun st =>
-    match st with
-    | .Unconstrained _ (.Rec f _) _ | .SuchThat _ (.Rec f _) _
-    | .Unconstrained _ (.MutRec f _) _ | .SuchThat _ (.MutRec f _) _ => hasFloor f
-    | _ => false)
+  let anyFloor := (scheduleSteps.filter isSizeConsuming).any fun st =>
+    (registeredFloor st <|> derivedFloor st).isSome
   let split : MExp :=
     if anyFloor then
       let floors := (scheduleSteps.filter isSizeConsuming).map callFloor
@@ -774,11 +825,76 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
     else
       .MApp .allowImplicit (.MConst (Name.mkStr3 "Specimen" "SizeSplit" "drawEven"))
         [.MLit (.natVal numSizeCalls), .MLit (.natVal uniformFloor), .MId sizePrimeName]
+  -- A key draw `x ← B … x …` (a range relation, `derive_key_range`) is narrowed by every later
+  -- premise with a proved key capacity (`derive_key_capacity`) whose key interval has `x + c` as an
+  -- endpoint: the premise's requirement, pulled back onto `x`, is a bound on `x` (`Specimen.Cut`).
+  -- Premises are found by the relation they apply, and their arguments read by position, so the
+  -- relations can have any arity and outputs anywhere. A premise this cannot read (its other
+  -- endpoint or its floor's arguments not yet bound when `x` is drawn, an endpoint that is not
+  -- `x + c`) contributes nothing, which loses precision but never a valid key.
+  -- The relation a premise applies and its arguments in the relation's own order. A call into a
+  -- sibling of a mutual block is read through `mutualTargets` (worker, relation, output positions).
+  let premiseOf : ScheduleStep → Option (Name × List ConstructorExpr) := fun
+    | .SuchThat outs (.Rec _ args) _ =>
+      some (targetInductive, inputsAt targetOutputIndices args (outs.map (·.1)))
+    | .SuchThat outs (.MutRec f args) _ => do
+      let (_, rel, outIdxs) ← mutualTargets.find? (·.1 == f)
+      pure (rel, inputsAt outIdxs args (outs.map (·.1)))
+    | .Check (.MutRec f args) true => do
+      let (_, rel, _) ← mutualTargets.find? (·.1 == f)
+      pure (rel, args)
+    | .SuchThat _ (.NonRec (rel, args)) _ => some (rel, args)
+    | .Check (.NonRec (rel, args)) true => some (rel, args)
+    | _ => none
+  let keyCuts (x : Name) (i : Nat) (pred : MExp) : List MExp :=
+    let unbound := (scheduleSteps.drop i).flatMap boundBy
+    let known (e : ConstructorExpr) := (Schedules.varsInConstructorExpr e).all (!unbound.contains ·)
+    (scheduleSteps.drop (i + 1)).filterMap fun st => do
+      let (rel, args) ← premiseOf st
+      let cap ← Specimen.FloorRegistry.capacity? env rel
+      let lo ← args[cap.loPos]?
+      let hi ← args[cap.hiPos]?
+      let fargs ← cap.floorPos.mapM (args[·]?)
+      guard (fargs.all known)
+      -- A fixpoint floor is read at an iteration past every count the cut compares it with
+      -- (`Cut.fuelBelow`, `Cut.fuelAbove`), so it cuts as the least fixpoint does.
+      let cut (name fuelName : Name) (end_ : ConstructorExpr) (c : Nat) (fuelArgs : List MExp) : MExp :=
+        (.MApp .allowImplicit (.MConst name) [constructorExprToMExp .allExplicit end_,
+          floorAt cap.floor (.MApp .allowImplicit (.MConst fuelName)
+            (pred :: constructorExprToMExp .allExplicit end_ :: fuelArgs)) fargs, .MLit (.natVal c)])
+      let below := Name.mkStr3 "Specimen" "Cut" "below"
+      let above := Name.mkStr3 "Specimen" "Cut" "above"
+      let fuelBelow := Name.mkStr3 "Specimen" "Cut" "fuelBelow"
+      let fuelAbove := Name.mkStr3 "Specimen" "Cut" "fuelAbove"
+      match keyOffset x hi, keyOffset x lo with
+      | some c, none => if known lo then some (cut below fuelBelow lo c [.MLit (.natVal c)]) else none
+      | none, some c => if known hi then some (cut above fuelAbove hi c []) else none
+      | _, _ => none
+  let narrowKeyDraw (step : ScheduleStep) (m : MExp) (i : Nat) : CompileScheduleM MExp := do
+    let .SuchThat [(x, _)] (.NonRec (rangeRel, rargs)) .Generator := step | return m
+    let .MBind ms _ vs body := m | return m
+    let some range := Specimen.FloorRegistry.range? env rangeRel | return m
+    unless rargs[range.keyPos]? == some (.Unknown x) do return m
+    unless (rargs.eraseIdx range.keyPos).all (fun a => !(Schedules.varsInConstructorExpr a).contains x) do
+      return m
+    let drawName := Name.mkStr2 "Specimen" "drawKey"
+    unless env.contains drawName do return m
+    let pred := MExp.MFun [(x, none)] (hypothesisExprToMExp (rangeRel, rargs))
+    let cuts := keyCuts x i pred
+    if cuts.isEmpty then return m
+    let list := cuts.foldr (fun c acc => .MApp .allowImplicit (.MConst ``List.cons) [c, acc]) (.MConst ``List.nil)
+    trace[specimen.intervalFloors] "narrowed {rangeRel} draw of {x} by {cuts.length} later premises"
+    return .MBind ms (.MApp .allowImplicit (.MConst drawName) [pred, list]) vs body
   -- The split is drawn just before the first call it sizes, once the steps before it have fixed what
   -- the floors read.
   let steps (basaltWorkers : Bool) := do
     List.foldrM (fun ((step, sz), i) acc => do
       let m ← scheduleStepToMExp step defFuel acc recType fuelPrimeName sz targetInductive basaltWorkers
+      -- Narrow a key draw by what later premises need (`specimen.intervalFloors`): see `keyCuts`.
+      let m ← if basalt && Lean.Option.get (← getOptions) specimen.intervalFloors &&
+          scheduleSort matches .ProducerSchedule .Generator _ then
+        narrowKeyDraw step m i
+      else pure m
       if budget && firstSized == some i then
         return .MBind .Gen split [⟨partsName, some (mkApp (mkConst ``List [0]) (mkConst ``Nat))⟩] m
       return m) epilogue (scheduleSteps.zip stepSizes).zipIdx

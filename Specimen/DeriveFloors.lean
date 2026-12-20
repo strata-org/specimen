@@ -1,6 +1,7 @@
 import Specimen.MExp
 import Specimen.Schedules
 import Specimen.Debug
+import Specimen.FloorRegistry
 
 /-!
 # Deriving a relation's floors
@@ -10,6 +11,9 @@ bound on the least size it can succeed at: over the rules whose input patterns m
 calls the relation again, plus the floors of those calls at their inputs. Only a call on smaller inputs counts (each a variable
 bound by the rule's input patterns, or an input passed on): the floor is a recursion on the inputs, linear
 in their size, and every other call counts `0`, which keeps it a lower bound. The worker's split then guarantees each call its floor.
+
+Where a block has calls this drops (into a sibling, or not on smaller inputs), the block's floors
+are a least fixpoint instead; see `fixFloorCmds` below.
 
 Two refinements, tried first (the plain floor above is the fallback):
 * *Guards.* A rule's leading equation between what its inputs bind (a literal input index, which
@@ -100,7 +104,7 @@ def relevantInputs (inputs : List Name) (rules : List (List ScheduleStep)) : Lis
 /-- The floor's definition, refined (`refined`: guards and relevance) or plain. -/
 def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
     (allBinders : Array (TSyntax `Lean.Parser.Term.bracketedBinder)) (refined : Bool)
-    (wf : Bool := false) : TermElabM (Array (TSyntax `command)) := do
+    (wf : Bool := false) (inputPositions : List Nat := []) : TermElabM (Array (TSyntax `command)) := do
   let key := indSched.key
   let floorId := mkIdent (w ++ `floor)
   let env ← getEnv
@@ -157,7 +161,13 @@ def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
       `(command| def $floorId:ident $binders:bracketedBinder* : Nat := $minFloor [$costs,*]
           termination_by $measure:term)
     else `(command| def $floorId:ident $binders:bracketedBinder* : Nat := $minFloor [$costs,*])
-  return #[defCmd, ← `(command| def $argsId:ident : List Nat := [$relStx,*])]
+  -- The same positions as arguments of the relation, for consumers that read the relation's
+  -- arguments rather than the worker's inputs (`derive_key_capacity`).
+  let relArgsId := mkIdent (w ++ `floorRelArgs)
+  let relPosStx : Array (TSyntax `term) := rel.toArray.map fun j =>
+    Syntax.mkNumLit (toString (inputPositions.getD j j))
+  return #[defCmd, ← `(command| def $argsId:ident : List Nat := [$relStx,*]),
+    ← `(command| def $relArgsId:ident : List Nat := [$relPosStx,*])]
 
 /-- The floor function `w.floor` for the schedule `indSched`, with `w.floorArgs`, the input positions
 it takes, as candidates to try in turn (refined, then plain), or `none` where the relation has type
@@ -170,22 +180,214 @@ def floorCmds (indSched : InductiveSchedule) (w : Name) :
     let argNames := (List.range xs.size).map fun i => indSched.argNames.getD i (Name.mkSimple s!"arg_{i}")
     let mut binders : Array (TSyntax `Lean.Parser.Term.bracketedBinder) := #[]
     let mut inputs : List Name := []
+    let mut positions : List Nat := []
     for i in [:xs.size] do
       let ty ← inferType xs[i]!
       if ty.isSort then return none
       if key.outputIndices.contains i then continue
       let n := argNames[i]!
       inputs := inputs ++ [n]
+      positions := positions ++ [i]
       binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent n) : $(← PrettyPrinter.delab ty))))
-    let refined ← floorCmd indSched w inputs binders true
-    let refinedWF ← floorCmd indSched w inputs binders true (wf := true)
-    let plain ← floorCmd indSched w inputs binders false
+    let refined ← floorCmd indSched w inputs binders true (inputPositions := positions)
+    let refinedWF ← floorCmd indSched w inputs binders true (wf := true) (inputPositions := positions)
+    let plain ← floorCmd indSched w inputs binders false (inputPositions := positions)
     let floorId := mkIdent (w ++ `floor)
     let argsId := mkIdent (w ++ `floorArgs)
     let all : Array (TSyntax `term) ← (List.range inputs.length).toArray.mapM fun j =>
       `($(Syntax.mkNumLit (toString j)))
+    let relArgsId := mkIdent (w ++ `floorRelArgs)
+    let allRel : Array (TSyntax `term) := positions.toArray.map fun i => Syntax.mkNumLit (toString i)
     let fallback := #[← `(command| def $floorId:ident $binders:bracketedBinder* : Nat := 0),
-      ← `(command| def $argsId:ident : List Nat := [$all,*])]
+      ← `(command| def $argsId:ident : List Nat := [$all,*]),
+      ← `(command| def $relArgsId:ident : List Nat := [$allRel,*])]
     return some (#[refined, refinedWF, plain], fallback)
+
+/-! ## Floors of a block, as a least fixpoint
+
+The floors above are one structural recursion per worker, so a call counts only on smaller inputs of
+the same worker. A call into a sibling of a mutual block, or at the inputs the rule was called at,
+counts `0`. For red-black trees, whose red rule calls the black-rooted spec at the same black height,
+that leaves the floor `1` from height 1 on.
+
+`fixFloorCmds` instead takes the floor equations of the whole block, every call counting:
+
+  `floor_i ins = min over the rules of i matching ins (cost + Σ floor_j (call's inputs))`
+
+and computes their least solution by iteration from `0`: `W.floorFix k` is the `k`th iterate, where
+each call reads the previous one. The recursion is on `k`, so no call needs smaller inputs, and every
+iterate is a lower bound of the least solution, so any number of iterations is sound.
+
+Each rule calling into the block costs at least one, so iterate `k` lies between `min f k` and `f`,
+for the least solution `f`. Generation therefore reads the iterate past whatever it compares the floor with
+(`MExp`: a split of `size'` reads `size' + 1`, a key cut `Cut.fuelBelow`/`Cut.fuelAbove`) and decides
+exactly as `f` would, with no depth limit. `W.floor ins := W.floorFix F ins`, with `F` =
+`specimen.floorFuel`, is for reading the floor directly.
+
+Which inputs a floor reads is computed for the block together: a position a rule matches or guards on,
+and every position whose argument feeds a relevant position of a callee, sibling or self. A call
+counts when its arguments at the callee's relevant positions are bound by the rule's inputs; one
+that reads a drawn value, such as a search tree's pivot, counts `0`.
+-/
+
+/-- One worker of a block, as the fixpoint floors read it. -/
+structure FixWorker where
+  name : Name
+  key : SpecKey
+  inputs : List Name
+  positions : List Nat
+  binders : Array (TSyntax `Lean.Parser.Term.bracketedBinder)
+  /-- Each rule's steps, calls into the block's siblings as `MutRec`. -/
+  rules : List (List ScheduleStep)
+  deriving Inhabited
+
+/-- The calls of a rule into the block: callee index and the callee's inputs. -/
+def blockCalls (self : Nat) (names : Array Name) (steps : List ScheduleStep) :
+    List (Nat × List ConstructorExpr) :=
+  steps.filterMap fun
+    | .Unconstrained _ (.Rec _ args) _ | .SuchThat _ (.Rec _ args) _ => some (self, args)
+    | .Unconstrained _ (.MutRec f args) _ | .SuchThat _ (.MutRec f args) _ =>
+      (names.idxOf? f).map (·, args)
+    | _ => none
+
+/-- The block's workers, or `none` where a relation has type parameters. -/
+def fixWorkers (block : Array (InductiveSchedule × Name))
+    (siblings : List (Name × List Nat × Name × DeriveSort)) : TermElabM (Option (Array FixWorker)) := do
+  let mut out := #[]
+  for (indSched, w) in block do
+    let key := indSched.key
+    let indInfo ← getConstInfoInduct key.inductiveName
+    let some fw ← forallTelescopeReducing indInfo.type fun xs _ => do
+        let argNames := (List.range xs.size).map fun i => indSched.argNames.getD i (Name.mkSimple s!"arg_{i}")
+        let mut binders := #[]
+        let mut inputs := []
+        let mut positions := []
+        for i in [:xs.size] do
+          let ty ← inferType xs[i]!
+          if ty.isSort then return none
+          if key.outputIndices.contains i then continue
+          let n := argNames[i]!
+          inputs := inputs ++ [n]
+          positions := positions ++ [i]
+          binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent n) : $(← PrettyPrinter.delab ty))))
+        let rules := (indSched.baseSchedules ++ indSched.recSchedules).map fun r =>
+          rewriteMutualCalls r.2.1 siblings
+        return some { name := w, key, inputs, positions, binders, rules : FixWorker }
+      | return none
+    out := out.push fw
+  return some out
+
+/-- Whether the structural floors would drop a call of the block that the fixpoint counts: a call
+into a sibling, or a self-call on arguments that mention variables, none of them smaller than the
+rule's inputs (a rule at the inputs it was called at, say). A self-call on constant arguments only
+(`HasTy t .nat`) keeps the structural floor: it is exact too, and `W.floor` reads it directly rather
+than through an iteration. -/
+def needsFix (ws : Array FixWorker) : Bool :=
+  let names := ws.map (·.name)
+  ws.toList.zipIdx.any fun (fw, i) => fw.rules.any fun steps =>
+    let (_, _, smaller) := readLeads true fw.inputs steps
+    (blockCalls i names steps).any fun (j, args) =>
+      let vars := args.flatMap ctorExprVars
+      j != i || (!vars.isEmpty && !vars.any smaller.contains)
+
+/-- The positions each worker's floor reads, computed for the block together. -/
+def blockRelevance (ws : Array FixWorker) : Array (List Nat) := Id.run do
+  let names := ws.map (·.name)
+  let mut rel : Array (List Nat) := ws.map fun fw => Id.run do
+    let mut r : List Nat := []
+    for steps in fw.rules do
+      let (ls, _, _) := readLeads true fw.inputs steps
+      for l in ls do
+        let vs := match l with
+          | .mtch _ sc _ => [sc]
+          | .guard lhs rhs _ => ctorExprVars lhs ++ ctorExprVars rhs
+        for v in vs do
+          if let some q := fw.inputs.idxOf? v then
+            unless r.contains q do r := r ++ [q]
+    return r
+  let mut changed := true
+  while changed do
+    changed := false
+    for i in [:ws.size] do
+      let fw := ws[i]!
+      for steps in fw.rules do
+        for (j, args) in blockCalls i names steps do
+          for p in rel[j]! do
+            for v in ctorExprVars (args.getD p (.Lit (.natVal 0))) do
+              if let some q := fw.inputs.idxOf? v then
+                unless rel[i]!.contains q do
+                  rel := rel.modify i (· ++ [q]); changed := true
+  return rel.map (·.mergeSort)
+
+/-- The block's fixpoint floors (see above): one `mutual` block of `floorFix`, then each worker's
+`floor`, `floorArgs` and `floorRelArgs`. -/
+def fixFloorCmds (ws : Array FixWorker) (fuel : Nat) : TermElabM (Array (TSyntax `command)) := do
+  let env ← getEnv
+  let names := ws.map (·.name)
+  let rel := blockRelevance ws
+  let minFloor := mkIdent (Name.mkStr3 "Specimen" "SizeSplit" "minFloor")
+  let k := mkIdent `__floorFuel
+  let k' := mkIdent `__floorFuel'
+  let mut defs : Array (TSyntax `command) := #[]
+  let mut after : Array (TSyntax `command) := #[]
+  for i in [:ws.size] do
+    let fw := ws[i]!
+    let fixId := mkIdent (fw.name ++ `floorFix)
+    let binders := rel[i]!.toArray.filterMap (fw.binders[·]?)
+    let mut costs : Array (TSyntax `term) := #[]
+    for steps in fw.rules do
+      let (ls, bound, _) := readLeads true fw.inputs steps
+      let sized := countSizeConsumingCalls fw.key.inductiveName steps
+      let mut cost : TSyntax `term ← if sized > 0 then `(1) else `(0)
+      for (j, args) in blockCalls i names steps do
+        let relArgs := rel[j]!.filterMap (args[·]?)
+        unless relArgs.length == rel[j]!.length do continue
+        unless relArgs.all (fun a => (ctorExprVars a).all bound.contains) do continue
+        let mut argStx : Array (TSyntax `term) := #[]
+        for a in relArgs do
+          let (stx, _) ← (mexpToTSyntax (constructorExprToMExp .allExplicit a) .Generator).run #[]
+          argStx := argStx.push stx
+        let callee := mkIdent (names[j]! ++ `floorFix)
+        cost ← `($cost + $callee $k' $argStx*)
+      let mut body : TSyntax `term ← `(some $cost)
+      for l in ls.reverse do
+        match l with
+        | .mtch explicit scrutinee pattern =>
+          let lhs ← compilePattern explicit pattern
+          body ← if irrefutableErased env pattern then
+              `(match $(mkIdent scrutinee):ident with | $lhs => $body)
+            else
+              `(match $(mkIdent scrutinee):ident with | $lhs => $body | _ => none)
+        | .guard lhs rhs holds =>
+          let (l, _) ← (mexpToTSyntax (constructorExprToMExp .allExplicit lhs) .Generator).run #[]
+          let (r, _) ← (mexpToTSyntax (constructorExprToMExp .allExplicit rhs) .Generator).run #[]
+          body ← if holds then `(if $l = $r then $body else none) else `(if $l = $r then none else $body)
+      costs := costs.push body
+    defs := defs.push (← `(command|
+      def $fixId:ident ($k : Nat) $binders:bracketedBinder* : Nat :=
+        match $k:ident with
+        | 0 => 0
+        | $k' + 1 => $minFloor [$costs,*]))
+    let floorId := mkIdent (fw.name ++ `floor)
+    let relIds : Array Ident := rel[i]!.toArray.filterMap fun j => fw.inputs[j]?.map mkIdent
+    let fuelLit := Syntax.mkNumLit (toString fuel)
+    after := after.push (← `(command| def $floorId:ident $binders:bracketedBinder* : Nat := $fixId $fuelLit $relIds*))
+    let argsId := mkIdent (fw.name ++ `floorArgs)
+    let relStx : Array (TSyntax `term) := rel[i]!.toArray.map fun j => Syntax.mkNumLit (toString j)
+    after := after.push (← `(command| def $argsId:ident : List Nat := [$relStx,*]))
+    let relArgsId := mkIdent (fw.name ++ `floorRelArgs)
+    let relPosStx : Array (TSyntax `term) := rel[i]!.toArray.map fun j =>
+      Syntax.mkNumLit (toString (fw.positions.getD j j))
+    after := after.push (← `(command| def $relArgsId:ident : List Nat := [$relPosStx,*]))
+  let block ← if defs.size == 1 then pure defs[0]! else `(command| mutual $defs* end)
+  return #[block] ++ after
+
+/-- What the registry records of a block's fixpoint floors (`FloorRegistry.FixFloorEntry`). -/
+def fixFloorEntries (ws : Array FixWorker) : Array FloorRegistry.FixFloorEntry :=
+  let rel := blockRelevance ws
+  let block := (ws.map (·.name)).toList
+  ws.toList.zipIdx.toArray.map fun (fw, i) =>
+    { worker := fw.name, rel := fw.key.inductiveName, block,
+      relPos := rel[i]!.map fun j => fw.positions.getD j j }
 
 end Specimen.DeriveFloors

@@ -21,7 +21,14 @@ open Lean Meta Elab Tactic Term Command
 
 namespace Specimen.Correctness
 
-/-- The statement of `w.floorSound`. -/
+/-- Whether `w`'s floor is a block's fixpoint (`DeriveFloors.fixFloorCmds`): `w.floor` is then
+`w.floorFix F`, and what is proved is every iterate's bound, `w.floorFixSound`. -/
+def isFixFloor (env : Environment) (wN : Name) : Bool := env.contains (wN ++ `floorFix)
+
+/-- The statement of `w.floorSound`; for a fixpoint floor, of `w.floorFixSound`:
+`∀ fuel iS n ins, succObs.spec (W fuel iS n ins) (fun _ => ∀ k, W.floorFix k ins ≤ n)`. Every iterate
+at once, so a rule's calls, which read the iterate before, are bounded by the callees' statements as
+they are: no monotonicity in the iterations is needed. -/
 def floorStatement (wN : Name) : TermElabM Expr := do
   -- At the worker's universe parameters; the floor's own are fixed by its arguments.
   let (wC, _) ← workerAtSGenParams wN
@@ -35,15 +42,94 @@ def floorStatement (wN : Name) : TermElabM Expr := do
       | none => ins
     let sz := xs[2]!
     let post ← withLocalDeclD `x (← inferType (mkAppN wC xs)).appArg! fun x => do
-      mkLambdaFVars #[x] (← mkAppM ``LE.le #[← mkAppM' fl ins, sz])
+      if isFixFloor env wN then
+        let fix ← mkConstWithFreshMVarLevels (wN ++ `floorFix)
+        let all ← withLocalDeclD `k (Lean.mkConst ``Nat) fun k => do
+          mkForallFVars #[k] (← mkAppM ``LE.le #[← mkAppM' fix (#[k] ++ ins), sz])
+        mkLambdaFVars #[x] all
+      else
+        mkLambdaFVars #[x] (← mkAppM ``LE.le #[← mkAppM' fl ins, sz])
     let spec ← mkAppOptM ``Obs.spec #[none, none, none, none, none, none,
       some (Lean.mkConst ``succObs), none, some (mkAppN wC xs), some post]
     mkForallFVars xs spec
+
+/-- A leaf of a fixpoint floor's proof: the goal is every iterate's bound. The `0`th iterate is `0`;
+at `k + 1`, the facts about the calls, each for every iterate, are taken at `k`, which is what the
+`k + 1`st iterate reads, and `floor_close` finishes as for a structural floor. -/
+elab "floor_fix_close" : tactic => do
+  -- The iterate, introduced already where the walk went under the `∀`: put it back to split on it.
+  withMainContext do
+    let tgt ← whnfR (← instantiateMVars (← getMainTarget))
+    unless tgt.isForall do
+      if tgt.isAppOfArity ``LE.le 4 then
+        let k : Option Expr := (tgt.getArg! 2).getAppArgs[0]?
+        if let some k := k then
+          if k.isFVar then
+            let (_, g) ← (← getMainGoal).revert #[k.fvarId!]
+            replaceMainGoal [g]
+  -- Unhygienic names, so the case's iterate can be found by name below.
+  let kId := mkIdent `__fixK
+  evalTactic (← `(tactic| intro $kId:ident))
+  evalTactic (← `(tactic| rcases $kId:ident with _ | $kId:ident))
+  let gs ← getGoals
+  let mut rest := #[]
+  for g in gs do
+    setGoals [g]
+    withMainContext do
+      if let some kd := (← getLCtx).findFromUserName? `__fixK then
+        for d in ← getLCtx do
+          if d.isImplementationDetail then continue
+          let t ← instantiateMVars d.type
+          if t.isForall && t.bindingDomain!.isConstOf ``Nat &&
+              (t.bindingBody!.isAppOfArity ``LE.le 4 || t.bindingBody!.isAppOfArity ``And 2) then
+            let h ← Term.exprToSyntax (mkFVar d.fvarId)
+            let kk ← Term.exprToSyntax (mkFVar kd.fvarId)
+            evalTactic (← `(tactic| have := $h $kk))
+      let tgt ← whnfR (← instantiateMVars (← getMainTarget))
+      let some fix := (tgt.getArg! 2).getAppFn.constName? | throwError "floor_fix_close: no floor"
+      evalTactic (← `(tactic| first
+        | (unfold $(mkIdent fix):ident; dsimp only; omega)
+        | floor_close))
+    rest := rest ++ (← getGoals)
+  setGoals rest.toList
+
+/-- `w.floorSound` from `w.floorFixSound`: the floor is the iterate at `specimen.floorFuel`. -/
+def floorSoundOfFix (wN : Name) : TermElabM Unit := do
+  let fixSound ← mkConstWithFreshMVarLevels (wN ++ `floorFixSound)
+  let (wC, _) ← workerAtSGenParams wN
+  let fl ← mkConstWithFreshMVarLevels (wN ++ `floor)
+  let stmt ← forallTelescopeReducing (← inferType wC) fun xs _ => do
+    let ins := xs.extract 3 xs.size
+    let ins := match Specimen.floorArgPositions (← getEnv) wN with
+      | some ps => ps.toArray.filterMap fun j => ins[j]?
+      | none => ins
+    let post ← withLocalDeclD `x (← inferType (mkAppN wC xs)).appArg! fun x => do
+      mkLambdaFVars #[x] (← mkAppM ``LE.le #[← mkAppM' fl ins, xs[2]!])
+    mkForallFVars xs (← mkAppOptM ``Obs.spec #[none, none, none, none, none, none,
+      some (Lean.mkConst ``succObs), none, some (mkAppN wC xs), some post])
+  let stmt ← instantiateMVars stmt
+  -- The fuel the floor is the iterate at: `w.floor ins := w.floorFix F ins`.
+  let some flv := (← getConstInfo (wN ++ `floor)).value? | throwError "{wN}.floor has no definition"
+  let fuel ← lambdaTelescope flv fun _ b => do
+    let some f := b.getAppArgs[0]? | throwError "{wN}.floor is not an iterate of {wN}.floorFix"
+    pure f
+  -- Each success's bound holds at every iterate, so at `F`; `w.floor` unfolds to that iterate.
+  let pf ← forallTelescopeReducing stmt fun xs body => do
+    let hfix := mkAppN fixSound xs
+    forallTelescopeReducing (← whnf body) fun ys _ =>
+      mkLambdaFVars (xs ++ ys) (mkApp (mkAppN hfix ys) fuel)
+  let pf ← instantiateMVars pf
+  check pf
+  let lps := (collectLevelParams {} stmt).params.toList
+  addDecl <| .thmDecl { name := wN ++ `floorSound, levelParams := lps, type := stmt, value := pf }
 
 /-- Prove the floors of the workers `ws` (one block, mutual or not) lower bounds together: one fuel
 induction over the conjunction of their statements, as `#specimen_sound` does. -/
 def proveFloorSounds (ws : Array Name) : TermElabM Unit := do
   for w in ws do specimenBody w
+  let fix := ws.all (isFixFloor (← getEnv))
+  let suffix := if fix then `floorFixSound else `floorSound
+  let leaf ← if fix then `(tactic| floor_fix_close) else `(tactic| floor_close)
   let stmts ← ws.mapM fun w => do instantiateMVars (← floorStatement w)
   let conj ← withLocalDeclD `fuel (Lean.mkConst ``Nat) fun fuel => do
     let parts := stmts.map fun st => st.bindingBody!.instantiate1 fuel
@@ -69,7 +155,7 @@ def proveFloorSounds (ws : Array Name) : TermElabM Unit := do
         intros
         timed "rw" (first $[| rw [$eqBodies:ident]]*)
         timed "delta" (first $[| delta $bodies:ident]*)
-        cases n <;> timed "walk" walk <;> timed "floor_close" floor_close)
+        cases n <;> timed "walk" walk <;> timed "floor_close" $leaf:tactic)
     else `(by
       intro fuel
       induction fuel with
@@ -79,7 +165,7 @@ def proveFloorSounds (ws : Array Name) : TermElabM Unit := do
         obtain ⟨$ihs,*⟩ := ih
         refine ⟨$holes,*⟩ <;> intro iS n <;> intros <;> timed "rw" (first $[| rw [$eqBodies:ident]]*) <;>
           timed "delta" (first $[| delta $bodies:ident]*) <;> cases n <;> timed "walk" walk <;>
-          timed "floor_close" floor_close)
+          timed "floor_close" $leaf:tactic)
   let pf ← Term.withoutErrToSorry do
     let pf ← elabTermEnsuringType tac conj
     synthesizeSyntheticMVarsNoPostponing
@@ -87,7 +173,7 @@ def proveFloorSounds (ws : Array Name) : TermElabM Unit := do
   reportTacticTimes "floor"
   if pf.hasMVar || pf.hasSorry then throwError "the proof did not close"
   let conj ← instantiateMVars conj
-  let blockName := ws[0]! ++ `floorSound_block
+  let blockName := ws[0]! ++ (suffix.appendAfter "_block")
   let lps := (collectLevelParams {} conj).params.toList
   addDecl <| .thmDecl { name := blockName, levelParams := lps, type := conj, value := pf }
   for i in [:k] do
@@ -98,7 +184,9 @@ def proveFloorSounds (ws : Array Name) : TermElabM Unit := do
         for _ in [:i] do e ← mkAppM ``And.right #[e]
         if i < k - 1 then e ← mkAppM ``And.left #[e]
       mkLambdaFVars xs (mkAppN e (xs.extract 1 xs.size))
-    addDecl <| .thmDecl { name := ws[i]! ++ `floorSound, levelParams := lps, type := stmt, value := v }
+    addDecl <| .thmDecl { name := ws[i]! ++ suffix, levelParams := lps, type := stmt, value := v }
+  if fix then
+    for w in ws do floorSoundOfFix w
 
 /-- `proveFloorSounds`, each worker's base case and step a theorem of its own, which Lean proves in
 parallel (`specimen.parallelProofs`); `false`, having done nothing, for statements with universe
@@ -111,10 +199,13 @@ def proveFloorSoundsParallel (ws : Array Name) : CommandElabM Bool := do
     return (stmts, ws.map (· ++ `eq_def))
   unless stmts.all (collectLevelParams {} · |>.params.isEmpty) do return false
   let k := ws.size
+  let fix := ws.all (isFixFloor (← getEnv))
+  let suffix := if fix then `floorFixSound else `floorSound
+  let leaf ← if fix then `(tactic| floor_fix_close) else `(tactic| floor_close)
   let ihs : Array (TSyntax `rcasesPat) ← (Array.range k).mapM fun i =>
     `(rcasesPat| $(mkIdent (Name.mkSimple s!"ih{i}")):ident)
   let ih := mkIdent `ih
-  let block := ws[0]! ++ `floorSound_block
+  let block := ws[0]! ++ (suffix.appendAfter "_block")
   let named := (Array.range k).map fun i => (ws[i]!, stmts[i]!)
   proveBlockParallel named "floorSound" block
     (fun i => `(tactic| (intros; rw [$(mkIdent eq1s[i]!):ident]; walk)))
@@ -126,8 +217,9 @@ def proveFloorSoundsParallel (ws : Array Name) : CommandElabM Bool := do
         intro iS n
         intros
         rw [$eq:ident]
-        cases n <;> walk <;> floor_close)))
-  liftTermElabM <| splitBlock block [] named `floorSound
+        cases n <;> walk <;> $leaf:tactic)))
+  liftTermElabM <| splitBlock block [] named suffix
+  if fix then liftTermElabM do for w in ws do floorSoundOfFix w
   return true
 
 def proveFloorSound (wN : Name) : TermElabM Unit := proveFloorSounds #[wN]
