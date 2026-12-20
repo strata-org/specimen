@@ -37,22 +37,20 @@ set_option specimen.emitComplete true
 set_option specimen.richOutput false
 
 /--
-error: reach_close: no choice closes
-  Produces (BacktrackGenFor.gen (fun a_1 => Bare a_1) iS✝ iS✝) a✝¹
----
 error: specimen.emitComplete: EmitCompleteUnprovedTest.specimen_gen_EmitCompleteUnprovedTest_UserE_0__SpecimenTest_Correctness_EmitCompleteUnprovedTest_EmitCompleteUnprovedTest not proved complete: the proof did not close
+reach_close: no choice closes
+  Produces (BacktrackGenFor.gen (fun a_1 => Bare a_1) iS✝ iS✝) a✝¹
 -/
 #guard_msgs (error, warning, drop info, whitespace := lax) in
 derive_mutual generator (∃ n, UserE n)
 
 set_option specimen.warnUnprovedLaws true
 
--- The leaf the proof could not close still logs its own error; only the law's report is a warning.
+-- One warning, with the goal of the leaf the proof could not close, and no error.
 /--
-error: reach_close: no choice closes
-  Produces (BacktrackGenFor.gen (fun a_1 => Bare a_1) iS✝ iS✝) a✝¹
----
 warning: specimen.emitComplete: EmitCompleteUnprovedTest.specimen_gen_EmitCompleteUnprovedTest_UserW_0__SpecimenTest_Correctness_EmitCompleteUnprovedTest_EmitCompleteUnprovedTest not proved complete: the proof did not close
+reach_close: no choice closes
+  Produces (BacktrackGenFor.gen (fun a_1 => Bare a_1) iS✝ iS✝) a✝¹
 -/
 #guard_msgs (error, warning, drop info, whitespace := lax) in
 derive_mutual generator (∃ n, UserW n)
