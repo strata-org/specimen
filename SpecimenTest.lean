@@ -211,6 +211,7 @@ import SpecimenTest.TotalFallbackClassTest
 import SpecimenTest.MatchTrieFlagOffTest
 import SpecimenTest.InventsOutputTest
 import SpecimenTest.TotalPreferenceTest
+import SpecimenTest.SettleModesTest
 
 -- The correctness development is built from `SpecimenTest.Proofs`: it imports Mathlib, whose
 -- root-level names (`Even`, `BinaryTree`, …) clash with this suite's.
