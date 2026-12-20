@@ -44,14 +44,14 @@ instance (Γ : List Nat) (τ : Nat) :
 
 -- The same producer for `specimen.emitBasalt`, which looks producers up through `BacktrackGenFor`.
 instance (Γ : List Nat) (τ : Nat) : BacktrackGenFor Nat (fun i => Γ[i]? = some τ) where
-  gen _ := do
+  gen _ _ := do
     return ((List.range Γ.length).filter (fun i => Γ[i]? = some τ)).getLast?.getD 0
 
 inductive DHasTy : List Nat → DTm → Nat → Prop where
   | var : Γ[i]? = some τ → DHasTy Γ (.var i) τ
 
 -- Derivation succeeds with the delegated instance in scope.
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator (fun Γ τ => ∃ e : DTm, DHasTy Γ e τ)
 
 -- With context `[7, 7, 7]` and target `7`, the delegated instance always
@@ -93,7 +93,7 @@ inductive DHasTyCtx : Nat → DTm → Nat → Prop where
 -- Derivation succeeds: `Γ` is produced by the first premise, `i` delegated by
 -- the second. (Before the per-premise fix this failed with `Unknown identifier
 -- i`, because `Γ` was wrongly treated as delegable via the indexing premise.)
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator (fun x τ => ∃ e : DTm, DHasTyCtx x e τ)
 
 -- `x = 3` ⇒ `Γ = [7, 7, 7]`; with target `7` the delegated producer returns the

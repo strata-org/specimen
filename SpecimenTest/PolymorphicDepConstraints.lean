@@ -23,13 +23,13 @@ inductive NotIn {α : Type} : α → List α → Prop where
 
 -- Pinned to the Plausible emission path. The `inferInstance` checks below assert which classes the
 -- deriver demands, spelled `ArbitrarySizedSuchThat α` with a `[Plausible.Arbitrary α]` binder; under
--- `specimen.emitBasalt` they are `BacktrackGenFor α` and `[Basalt.ArbitraryFueled α]`, and the
+-- `specimen.emitBasalt` they are `BacktrackGenFor α` and `[Basalt.ArbitrarySized α]`, and the
 -- constraint propagation under test is the same.
 set_option specimen.emitBasalt false
 
 set_option specimen.autoDeriveDeps true in
 set_option specimen.multiOutput true in
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_mutual
   checker (fun α x xs => @MyContains α x xs),
   generator (fun α xs => ∃ x, @NotIn α x xs)
@@ -51,7 +51,7 @@ inductive HasAllEq {α : Type} : List α → Prop where
 
 set_option specimen.autoDeriveDeps true in
 set_option specimen.multiOutput true in
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_mutual
   checker (fun α x xs => @AllEq α x xs),
   generator (fun α => ∃ xs, @HasAllEq α xs)
@@ -72,7 +72,7 @@ inductive HasHead {α : Type} : List α → Prop where
 
 set_option specimen.autoDeriveDeps true in
 set_option specimen.multiOutput true in
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_mutual
   checker (fun α x xs => @ListHead α x xs),
   generator (fun α => ∃ ys, @HasHead α ys)
@@ -100,7 +100,7 @@ inductive ValidHash {α : Type} [MyHashable α] : α → Prop where
 
 set_option specimen.autoDeriveDeps true in
 set_option specimen.multiOutput true in
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_mutual
   generator (fun a b x => ∃ h, @HashesTo a b x h)
 
@@ -116,6 +116,7 @@ inductive HasColor : MyColor → Nat → Prop where
 /--
 warning: derive_mutual: [generator] fun b => ∃ a, HasColor a b needs [Arbitrary (MyColor)] but no such instance exists
 -/
+-- The warning is what is pinned; the derivation then fails for want of that instance, so errors are dropped.
 #guard_msgs(warning, drop error, drop info) in
 set_option specimen.autoDeriveDeps true in
 set_option specimen.multiOutput true in

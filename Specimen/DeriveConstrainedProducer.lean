@@ -3,12 +3,14 @@ import Lean.LocalContext
 
 import Specimen.UnificationMonad
 import Specimen.Schedules
+import Specimen.WorkerRegistry
 import Specimen.DeriveSchedules
 import Specimen.MExp
 import Specimen.MakeConstrainedProducerInstance
 import Plausible.DeriveArbitrary
 import Specimen.TSyntaxCombinators
 import Specimen.PatternCoverage
+import Specimen.Rejections
 import Specimen.Utils
 import Specimen.Debug
 import Plausible.Arbitrary
@@ -452,7 +454,7 @@ def getScheduleForInductiveRelationConstructor
       let localCtx ← getLCtx
       let localDecl := localCtx.get! fvar.fvarId!
       let userName := localDecl.userName
-      if not userName.hasMacroScopes || localDecl.binderInfo == .instImplicit then
+      if !(← isPremiseBinder localDecl) then
         return (some userName, localDecl.type)
       else
         return (none, localDecl.type))
@@ -727,6 +729,15 @@ private def precomputeWeight (finalWeight : TSyntax `term) (sizePrimeName : Name
     TermElabM (TSyntax `term × Bool) := do
   unless Lean.Option.get (← getOptions) specimen.precomputeWeights do
     return (finalWeight, false)
+  let key := s!"{finalWeight.raw.prettyPrint}|{sizePrimeName}|{unfoldNames}|{extraBinder}|{← getCurrNamespace}"
+  if let some r := (← weightFoldCache.get)[key]? then return r
+  let t0 ← IO.monoMsNow
+  let r ← precomputeWeightCore finalWeight sizePrimeName unfoldNames extraBinder
+  timerLog s!"  weightfold {(← IO.monoMsNow) - t0} ms {key.take 80}"
+  weightFoldCache.modify (·.insert key r)
+  return r
+where precomputeWeightCore (finalWeight : TSyntax `term) (sizePrimeName : Name)
+    (unfoldNames : List Name) (extraBinder : Option Name) : TermElabM (TSyntax `term × Bool) := do
   try
     withLocalDeclD sizePrimeName (mkConst ``Nat) fun _ => do
     -- `extraBinder` is bound the same way, so a term mentioning it elaborates and the residual
@@ -740,6 +751,16 @@ private def precomputeWeight (finalWeight : TSyntax `term) (sizePrimeName : Name
       Term.synthesizeSyntheticMVarsNoPostponing
       let e ← instantiateMVars e
       if e.hasMVar then return (finalWeight, false)
+      -- Unfold the weight definitions and reduce the matches on what is closed first: a `match` on the
+      -- constructor's name with string patterns `simp` decides one pattern at a time, the fall-through
+      -- case in over a second, where reducing the matcher compares the literals directly.
+      let e ← Meta.transform e (pre := fun x => do
+        if let some c := x.getAppFn.constName? then
+          if unfoldNames.contains c then
+            if let some x' ← unfoldDefinition? x then return .visit x'.headBeta
+        match ← reduceMatcher? x with
+        | .reduced x' => return .visit x'.headBeta
+        | _ => return .continue)
       let mut thms : SimpTheorems ← getSimpTheorems
       for n in unfoldNames do
         thms ← thms.addDeclToUnfold n
@@ -812,6 +833,12 @@ private def weightedBranch (weight subProducer : TSyntax `term) : TermElabM (TSy
   else
     `( ($weight, $subProducer) )
 
+/-- An enumerator's branch: under `specimen.emitBasalt` a weighted function like a generator's, weight
+`1` since an enumeration reads only whether a weight is zero; otherwise the producer itself. -/
+private def enumeratorBranch (subProducer : TSyntax `term) : TermElabM (TSyntax `term) := do
+  if Lean.Option.get (← getOptions) specimen.emitBasalt then weightedBranch (← `(1)) subProducer
+  else pure subProducer
+
 /-- Whether this derive filters its generator branches by their input guard (`specimen.dispatchInputs`). -/
 private def dispatching (sort : DeriveSort) : CoreM Bool :=
   return sort == .Generator && specimen.dispatchInputs.get (← getOptions)
@@ -825,20 +852,58 @@ private def guardIf (sort : DeriveSort) (steps : List ScheduleStep) (t : TSyntax
   | some g => `(if $g then some $t else none)
   | none => `(some $t)
 
-/-- Under `specimen.emitBasalt`, a recursive constructor's branch for the `size = 0` pool, where it cannot
-    recurse: its conclusion matched against the inputs and, where it matches, `Specimen.truncated`
-    (`MExp.truncationToMExp`). Weight `1`, not the constructor's weight: the default weight function
-    gives a recursive constructor `0` at size `0`, and a branch of weight `0` is never tried, so it
-    could never say the search was cut short. `none` off the Basalt path, where the size-`0` pool is
-    the non-recursive constructors alone. -/
+/-- A recursive constructor's stand-in for the `size = 0` pool, where it cannot recurse: its
+    conclusion matched against the inputs and, where it matches, `Specimen.truncated`
+    (`MExp.truncationToMExp`), with the input guard dispatch would give its branch. -/
+private structure Truncation where
+  guard? : Option (TSyntax `term)
+  body : TSyntax `term
+
+/-- Under `specimen.emitBasalt`, a recursive constructor's truncation for the `size = 0` pool; `none`
+    off the Basalt path, where the size-`0` pool is the non-recursive constructors alone. -/
 private def truncationBranch (sort : DeriveSort) (steps : List ScheduleStep) (outputType : Expr)
-    (fuelPrimeName targetInductive : Name) : TermElabM (Option (TSyntax `term)) := do
-  unless Lean.Option.get (← getOptions) specimen.emitBasalt && sort == .Generator do return none
+    (fuelPrimeName targetInductive : Name) : TermElabM (Option Truncation) := do
+  unless Lean.Option.get (← getOptions) specimen.emitBasalt && (sort == .Generator || sort == .Enumerator) do
+    return none
   let (body, _) ← StateT.run (s := #[]) (do
     let mexp ← MExp.truncationToMExp steps (.MId `initSize) outputType
       (fuelPrimeName := fuelPrimeName) (targetInductive := targetInductive)
     MExp.mexpToTSyntax mexp sort)
-  return some (← guardIf sort steps (← weightedBranch (← `(1)) body))
+  let guard? ← if ← dispatching sort then MExp.inputGuard? steps else pure none
+  return some { guard?, body }
+
+/-- The `size = 0` pool's truncation branches. An enumerator gets one per recursive constructor, of
+    weight `1` (the default weight function gives a recursive constructor `0` at size `0`, and a
+    branch of weight `0` is never tried, so it could never say the search was cut short), since its
+    labels are what `EnumeratesWith` relates. A generator gets one branch for all of them,
+    `Specimen.truncations`: the constructors' matches and checks run in `Specimen.Label`, and the
+    branch fails with their labels joined, as the search over the separate branches would, since
+    those cannot succeed and draw nothing. Every pick of a separate branch was a wasted step — with 67
+    recursive constructors, `HasType`'s pool spent 39% of its picks on them. Its guard is the
+    disjunction of theirs: where none holds, every truncation refutes. The bodies are a strict list,
+    so each pick of the joined branch evaluates all of them, with their input-only `DecOpt` checks:
+    a net win for Cedar's, but a relation with expensive checks on many recursive constructors pays
+    for every one where a search that succeeded on a non-recursive branch could have stopped earlier. -/
+private def truncationPool (sort : DeriveSort) (ts : Array Truncation) :
+    TermElabM (Array (TSyntax `term)) := do
+  let guarded (g? : Option (TSyntax `term)) (t : TSyntax `term) : TermElabM (TSyntax `term) := do
+    if !(← dispatching sort) then return t
+    match g? with
+    | some g => `(if $g then some $t else none)
+    | none => `(some $t)
+  if ts.isEmpty then return #[]
+  if sort != .Generator then
+    return ← ts.mapM fun t => do guarded t.guard? (← weightedBranch (← `(1)) t.body)
+  let labelTy := mkIdent (Name.mkStr2 "Specimen" "Label")
+  let bodies ← ts.mapM fun t => `(($t.body : $labelTy _))
+  let branch ← weightedBranch (← `(1))
+    (← `($(mkIdent (Name.mkStr2 "Specimen" "truncations")) [$bodies,*]))
+  let guard? ← ts.foldlM (init := some none) fun acc t => do
+    match acc, t.guard? with
+    | some none, some g => pure (some (some g))
+    | some (some a), some g => pure (some (some (← `((($a : Bool) || ($g : Bool))))))
+    | _, _ => pure none
+  return #[← guarded guard?.join branch]
 
 /-- The branch list handed to `backtrack`: the guarded branches that pass, or the plain list when not
     dispatching. When no branch has a guard, the plain list is emitted too — every entry would be `some`,
@@ -1028,7 +1093,7 @@ def deriveConstrainedProducer
                      numBaseLit, numRecLit, numRecCallsLit]
                 let finalWeight ← foldedWeight weightFnIdent modifierIdent args freshSizePrimeName
                 weightedBranch finalWeight subProducer
-              | .Enumerator => pure subProducer
+              | .Enumerator => enumeratorBranch subProducer
             recursiveProducers := recursiveProducers.push (← guardIf deriveSort schedule.1 subProducerTerm)
             if let some t ← truncationBranch deriveSort schedule.1 outputType freshFuelPrimeName inductiveName then
               truncationProducers := truncationProducers.push t
@@ -1041,7 +1106,7 @@ def deriveConstrainedProducer
                      numBaseLit, numRecLit, numRecCallsLit]
                 let finalWeight ← foldedWeight weightFnIdent modifierIdent args freshSizePrimeName
                 weightedBranch finalWeight subProducer
-              | .Enumerator => pure subProducer
+              | .Enumerator => enumeratorBranch subProducer
             nonRecursiveProducers := nonRecursiveProducers.push (← guardIf deriveSort schedule.1 subGeneratorTerm)
 
         | none => throwError m!"Unable to derive producer schedule for constructor {ctorName}"
@@ -1057,7 +1122,7 @@ def deriveConstrainedProducer
 
       -- Collect all the base / inductive producers into two Lean list terms
       -- Base producers are invoked when `size = 0`, inductive producers are invoked when `size > 0`
-      let baseProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ truncationProducers)
+      let baseProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ (← truncationPool deriveSort truncationProducers))
       let inductiveProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ recursiveProducers)
 
       return (baseProducers, inductiveProducers, freshenedOutputNames, Lean.mkIdent <$> freshUnknowns, localCtx))
@@ -1103,7 +1168,7 @@ private def compileWeightedProducer
          numBaseLit, numRecLit, numRecCallsLit]
     let finalWeight ← foldedWeight weightFnIdent modifierIdent args sizePrimeName
     weightedBranch finalWeight subProducer
-  | .Enumerator => pure subProducer
+  | .Enumerator => enumeratorBranch subProducer
   | .Checker | .Theorem => `(fun (_ : Unit) => $subProducer)
 
 /-- Walk a ConstructorExpr tree and collect which type params it references. -/
@@ -1247,14 +1312,18 @@ def computeSpecConstraints (indSched : InductiveSchedule)
     match step with
     | .Unconstrained _ (.NonRec (indName, args)) ps =>
       -- Under Basalt this becomes an instance *binder* on the emitted declaration, whose body calls
-      -- `Basalt.ArbitraryFueled.arbitraryFueled` on the parameter, so the binder is that class. A
+      -- `Basalt.ArbitrarySized.arbitrarySized` on the parameter, so the binder is that class. A
       -- `Plausible.Arbitrary` binder would leave the call unsatisfiable, and the error would name the
       -- body's class, reading as a missing user instance rather than a wrong binder.
+      -- A derived enumerator is on the Basalt path as a generator is; a checker is not, and reads its
+      -- enumerators through `Enum`.
       let emitBasalt := Lean.Option.get (← getOptions) specimen.emitBasalt
       let tcName := match ps with
         | .Generator =>
-          if emitBasalt then Name.mkStr2 "Basalt" "ArbitraryFueled" else ``Plausible.Arbitrary
-        | .Enumerator => ``Enum
+          if emitBasalt then Name.mkStr2 "Basalt" "ArbitrarySized" else ``Plausible.Arbitrary
+        | .Enumerator =>
+          if emitBasalt && ownDeriveSort == .Enumerator then Name.mkStr2 "Basalt" "ArbitrarySized"
+          else ``Enum
       -- Check if any type param is referenced (directly or nested)
       let refs := args.foldl (fun acc a => acc.union (extractTypeParamRefs typeParamSet a)) ({} : Std.HashSet Name)
       if indName == tcName then
@@ -1427,7 +1496,7 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
     let freshSizePrimeName := `size'
     let mut nonRecursiveProducers : Array (TSyntax `term) := #[]
     let mut recursiveProducers : Array (TSyntax `term) := #[]
-    let mut truncationProducers : Array (TSyntax `term) := #[]
+    let mut truncationProducers : Array Truncation := #[]
     let freshSize' := Lean.mkIdent freshSizePrimeName
     -- Helper: rewrite Source.Rec to use globalName + rewrite sibling calls
     let rewriteSchedule := fun (steps : List ScheduleStep) =>
@@ -1495,9 +1564,13 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
           let failsafe ← `((fun (_ : Unit) => $failFn $(mkIdent ``Gen.outOfFuelError)))
           pure (nonRecursiveProducers.push failsafe)
         | .Enumerator =>
-          let failsafe ← `($failFn $(mkIdent ``Gen.outOfFuelError))
-          pure (nonRecursiveProducers.push failsafe)
-        | .Generator => pure (nonRecursiveProducers ++ truncationProducers)
+          -- Under Basalt the truncation branches say what this failsafe says, per constructor.
+          if Lean.Option.get (← getOptions) specimen.emitBasalt then
+            pure (nonRecursiveProducers ++ (← truncationPool key.deriveSort truncationProducers))
+          else
+            let failsafe ← `($failFn $(mkIdent ``Gen.outOfFuelError))
+            pure (nonRecursiveProducers.push failsafe)
+        | .Generator => pure (nonRecursiveProducers ++ (← truncationPool key.deriveSort truncationProducers))
       else
         pure nonRecursiveProducers
     let baseProducers ← producerListTerm key.deriveSort baseProducersWithFailsafe
@@ -1538,12 +1611,18 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
     neither `Between` nor the leaf that caused it.
 
     So: one predicate, asked by both sides. -/
-def instanceExistsFor (key : SpecKey) : TermElabM Bool := do
+def instanceExistsFor (key : SpecKey) (plausible : Bool := false) : TermElabM Bool := do
   let indInfo ← getConstInfoInduct key.inductiveName
   let indTypeComponents ← getComponentsOfArrowType indInfo.type
   let argTypes := indTypeComponents.pop
   let nonSortOutputIndices := key.outputIndices.filter (fun i =>
     match argTypes[i]? with | some ty => !ty.isSort | none => true)
+  -- Under `specimen.emitBasalt` a derived generator (enumerator) calls its sub-producers through
+  -- `BacktrackGenFor` (`EnumFor`), binds its type parameters with Basalt's classes, and the tuple of
+  -- outputs lives in `Type`: the check assumes the same. `plausible` asks for the Plausible class
+  -- regardless, which is how emission finds a hand-written instance it bypassed.
+  let basalt := !plausible && (key.deriveSort == .Generator || key.deriveSort == .Enumerator)
+    && Lean.Option.get (← getOptions) specimen.emitBasalt && (← getEnv).contains `BacktrackGenFor
   Meta.withNewMCtxDepth do
     try
       if nonSortOutputIndices.isEmpty && key.outputIndices.length > 0 then pure true
@@ -1587,11 +1666,12 @@ def instanceExistsFor (key : SpecKey) : TermElabM Bool := do
             -- All fvars created — now build predicate and try synthesis
             let outputFVars := nonSortOutputIndices.filterMap (fun i => fvars[i]?)
             let outputTypes ← outputFVars.mapM (fun e => inferType e)
+            -- The tuple's universes are inferred from its components: the fresh level metavariables used
+            -- otherwise belong to an outer depth, cannot be assigned here, and the application would
+            -- fail as if no instance existed (`BacktrackGenFor` takes `α : Type`, and so does a
+            -- hand-written `EnumSizedSuchThat` over a tuple of outputs).
             let outType ← tupleOfListM (throwError "empty")
-              (fun t' rest => do
-                let u ← Meta.mkFreshLevelMVar
-                let v ← Meta.mkFreshLevelMVar
-                pure (Lean.mkApp2 (Lean.mkConst ``Prod [u, v]) t' rest)) outputTypes
+              (fun t' rest => mkAppM ``Prod #[t', rest]) outputTypes
             withLocalDecl `x .default outType fun xFvar => do
               let mut projections : Array Expr := #[]
               let mut currentExpr := xFvar
@@ -1611,9 +1691,14 @@ def instanceExistsFor (key : SpecKey) : TermElabM Bool := do
                   appArgs := appArgs.push fvars[i]!
               let body := mkAppN (.const key.inductiveName indLevelsForCheck) appArgs
               let pred ← mkLambdaFVars #[xFvar] body
+              -- Under `specimen.emitBasalt` a derived generator calls its sub-producers through
+              -- `BacktrackGenFor`, and an enumerator through `EnumFor`, so that is the instance that has to
+              -- exist; a Plausible-path instance alone does not satisfy the call, and the dependency is
+              -- derived. `plausible` asks for the Plausible class
+              -- regardless, which is how emission finds a hand-written instance it bypassed.
               let tcName ← match key.deriveSort with
-                | .Generator => pure ``ArbitrarySizedSuchThat
-                | .Enumerator => pure ``EnumSizedSuchThat
+                | .Generator => pure (if basalt then `BacktrackGenFor else ``ArbitrarySizedSuchThat)
+                | .Enumerator => pure (if basalt then `EnumFor else ``EnumSizedSuchThat)
                 | .Checker | .Theorem => throwError "synthInstance check: checker case should be handled above"
               let ty ← mkAppM tcName #[outType, pred]
               let result ← Meta.synthInstance? ty
@@ -1623,10 +1708,21 @@ def instanceExistsFor (key : SpecKey) : TermElabM Bool := do
             let argTy := (← inferType t).bindingDomain!
             let name := Name.mkSimple s!"arg_{idx}"
             let bi := if argTy.isSort then BinderInfo.implicit else .default
+            -- Under Basalt the check assumes what the emitted producer binds a type parameter with:
+            -- a `Type` (`BacktrackGenFor` takes `α : Type`) carrying Basalt's instances, rather than a
+            -- `Sort` carrying Plausible's.
+            if basalt && argTy.isSort then
+              discard <| Meta.isDefEq argTy (mkSort Level.one)
+            let argTy ← instantiateMVars argTy
             withLocalDecl name bi argTy fun fv => do
               -- If Sort-typed, add Arbitrary + DecidableEq instance fvars
               if argTy.isSort then
-                let arbTy ← mkAppM ``Plausible.Arbitrary #[fv]
+                -- Under Basalt, `Basalt.ArbitrarySized`, which is what the emitted producer binds a type
+                -- parameter with (`basaltUnconstrainedClass`). `Basalt.Arbitrary` is stronger: it yields
+                -- `ArbitrarySized`, not the other way round, so assuming it would pass a hand-written
+                -- producer that needs it, which the emitted call then fails to find.
+                let arbTy ← mkAppM (if basalt then Name.mkStr2 "Basalt" "ArbitrarySized"
+                  else ``Plausible.Arbitrary) #[fv]
                 let decEqTy ← mkAppM ``DecidableEq #[fv]
                 withLocalDecl (Name.mkSimple s!"inst_arb_{instIdx}") .instImplicit arbTy fun _ =>
                 withLocalDecl (Name.mkSimple s!"inst_deceq_{instIdx}") .instImplicit decEqTy fun _ =>
@@ -1701,6 +1797,7 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
 
   -- 3. Insert inProgress placeholder (cycle detection)
   memo.modify (·.insert key .inProgress)
+  withMemoProvenance key do
   let startTime ← IO.monoNanosNow
 
   -- 4. Derive schedules for each constructor
@@ -1977,7 +2074,7 @@ def deriveConstrainedProducerParts
                      numBaseLit, numRecLit, numRecCallsLit]
                 let finalWeight ← foldedWeight weightFnIdent modifierIdent args freshSizePrimeName
                 weightedBranch finalWeight subProducer
-              | .Enumerator => pure subProducer
+              | .Enumerator => enumeratorBranch subProducer
             recursiveProducers := recursiveProducers.push (← guardIf deriveSort rewrittenSteps subProducerTerm)
             if let some t ← truncationBranch deriveSort rewrittenSteps _outputType freshFuelPrimeName
                 inductiveName then
@@ -1990,14 +2087,14 @@ def deriveConstrainedProducerParts
                      numBaseLit, numRecLit, numRecCallsLit]
                 let finalWeight ← foldedWeight weightFnIdent modifierIdent args freshSizePrimeName
                 weightedBranch finalWeight subProducer
-              | .Enumerator => pure subProducer
+              | .Enumerator => enumeratorBranch subProducer
             nonRecursiveProducers := nonRecursiveProducers.push (← guardIf deriveSort rewrittenSteps subGeneratorTerm)
         | none => throwError m!"Unable to derive producer schedule for constructor {ctorName}"
       if nonRecursiveProducers.isEmpty && recursiveProducers.isEmpty then
         throwError "Cannot derive constrained producer for '{inductiveName}': no constructor schedules were generated"
       if nonRecursiveProducers.isEmpty then
         throwError "Cannot derive constrained producer for '{inductiveName}': all constructors are recursive (no finite base case)"
-      let baseProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ truncationProducers)
+      let baseProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ (← truncationPool deriveSort truncationProducers))
       let inductiveProducers ← producerListTerm deriveSort (nonRecursiveProducers ++ recursiveProducers)
       return (baseProducers, inductiveProducers, freshenedOutputNames, Lean.mkIdent <$> freshUnknowns, localCtx))
   return (baseProducers, inductiveProducers, freshenedOutputNames, freshArgIdents, outputTypes, localCtx, inductiveName, inductiveLevels, producerSort)
@@ -2070,6 +2167,7 @@ syntax (name := generator_deriver) "derive_generator" term : command
     using generator schedules from Testing Theorems & the unification algorithm from Generating Good Generators -/
 @[command_elab generator_deriver]
 def elabDeriveGenerator : CommandElab := fun stx => do
+  (resetDerivationCaches : IO Unit)
   match stx with
   | `(derive_generator $descr:term) => do
     -- Derive an instance of the `ArbitrarySuchThat` typeclass
@@ -2096,6 +2194,7 @@ syntax (name := generator_multi_deriver) "derive_generator_multi" term : command
     hypothesis to produce maximally many outputs at once (requires multi-output instances). -/
 @[command_elab generator_multi_deriver]
 def elabDeriveGeneratorMulti : CommandElab := fun stx => do
+  (resetDerivationCaches : IO Unit)
   match stx with
   | `(derive_generator_multi $descr:term) => do
     withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
@@ -2110,10 +2209,12 @@ def elabDeriveGeneratorMulti : CommandElab := fun stx => do
 /-- Command for deriving a constrained enumerator for an inductive relation -/
 syntax (name := enumerator_deriver) "derive_enumerator" term : command
 
-/-- Elaborator for the `derive_generator` command which derives a constrained generator
-    using generator schedules from Testing Theorems & the unification algorithm from Generating Good Generators -/
+/-- Elaborator for `derive_enumerator`. The command is the single-relation command `derive_mutual` superseded, and is not ported to
+    Basalt: it emits a lazy-list enumerator with `specimen.emitBasalt` set or not. -/
 @[command_elab enumerator_deriver]
 def elabDeriveScheduledEnumerator : CommandElab := fun stx => do
+  (resetDerivationCaches : IO Unit)
+  withScope (fun sc => { sc with opts := sc.opts.setBool `specimen.emitBasalt false }) do
   match stx with
   | `(derive_enumerator $descr:term) => do
     -- Derive an instance of the `Enumerate` typeclass
@@ -2203,6 +2304,14 @@ def deriveFromScheduleDep (dep : ScheduleDep) (scheduleRewriter : List ScheduleS
       dep.inductiveName indLevels freshArgIdents freshenedOutputNames.toList
       outTypes.toList producerSort localCtx
 
+/-- A generated `def` or `instance` command marked `noncomputable`, in its modifiers. -/
+def markNoncomputable (cmd : TSyntax `command) : TSyntax `command :=
+  let raw := cmd.raw
+  if raw.getKind != ``Lean.Parser.Command.declaration then cmd else
+  let mods := raw[0]
+  let mods := mods.setArg 4 (mkNullNode #[mkNode ``Lean.Parser.Command.noncomputable #[mkAtom "noncomputable"]])
+  ⟨raw.setArg 0 mods⟩
+
 /-- Rewrites a generated `instance` command to use `scoped instance` or `local instance`
     by patching the `attrKind` node in the syntax tree (declaration → instance → attrKind). -/
 def setInstanceVisibility (cmd : TSyntax `command) (kind : AttributeKind) : TSyntax `command :=
@@ -2277,10 +2386,16 @@ def compileSpecComponents (components : List (List SpecKey))
     : CommandElabM (Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command))
                     × Std.HashMap SpecKey (String × String)) := do
   let reportTimers := Lean.Option.get (← getOptions) specimen.reportPhaseTimers
+  -- `SPECIMEN_DUMP_CODE=<dir>`: write each derived definition, pretty-printed, and its component.
+  let dumpDir? ← IO.getEnv "SPECIMEN_DUMP_CODE"
+  let buildCodeMap := buildCodeMap || dumpDir?.isSome
   let mut codegenNs : Nat := 0
   let mut ppNs : Nat := 0
   let mut compiledComponents : Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command)) := #[]
   let mut compiledCodeMap : Std.HashMap SpecKey (String × String) := {}
+  let parallel := Lean.Option.get (← getOptions) specimen.parallelCodegen
+  let mut pending : Array (Array (SpecKey × Name) × Array (SpecKey × Option (Task (Except Exception
+      ((TSyntax `command × TSyntax `command) × MessageLog × Nat × Option (String × String)))))) := #[]
   for comp in components do
     -- Build the (key → globalName) mapping ONCE per component, then reuse it as the
     -- sibling list for every spec, so all specs agree on each other's names.
@@ -2289,10 +2404,50 @@ def compileSpecComponents (components : List (List SpecKey))
       let globalName := specimenWorkerName key.inductiveName key.outputIndices key.deriveSort
         (← getCurrNamespace) (← getMainModule)
       compMeta := compMeta.push (key, globalName)
+    -- Under Basalt a producer's worker quantifies over its monad, so its type is in `Type 1` and a
+    -- checker's in `Type`. Structural recursion over the block takes the first declaration's universe:
+    -- a checker first fails it with "brecOn is type incorrect", so the producers go first.
+    if Lean.Option.get (← getOptions) specimen.emitBasalt then
+      let (checkers, producers) := compMeta.partition fun (k, _) =>
+        k.deriveSort == .Checker || k.deriveSort == .Theorem
+      compMeta := producers ++ checkers
     let compSiblings : List (Name × List Nat × Name × DeriveSort) :=
       compMeta.toList.map (fun (k, gn) => (k.inductiveName, k.outputIndices, gn, k.deriveSort))
     let mut defCmds : Array (TSyntax `command) := #[]
     let mut instCmds : Array (TSyntax `command) := #[]
+    -- Each spec's code in a task of its own (`specimen.parallelCodegen`).
+    if parallel then
+      let mut started : Array (SpecKey × Option (Task (Except Exception
+          ((TSyntax `command × TSyntax `command) × MessageLog × Nat × Option (String × String))))) := #[]
+      for (key, globalName) in compMeta do
+        match finalMemo[key]? with
+        | some (.done indSched) =>
+          if indSched.alreadyExists then continue
+          let specConstraints := constraintMap[key]?
+          let act ← liftCoreM <| Core.wrapAsync (cancelTk? := none) fun (_ : Unit) => do
+            modify fun st => { st with messages := {} }
+            let t0 ← IO.monoNanosNow
+            let r ← (compileInductiveSchedule indSched globalName compSiblings specConstraints).run'.run'
+            let dt := (← IO.monoNanosNow) - t0
+            if reportTimers then
+              timerLog s!"  codegen {key.inductiveName}{key.outputIndices} {repr key.deriveSort}: {dt / 1000000} ms [{t0 / 1000000}..{(t0 + dt) / 1000000}] tid {← IO.getTID}"
+            -- the rich widget's code view, printed here too
+            let pp ← if buildCodeMap then
+                let defStr ← try pure (← Lean.PrettyPrinter.ppCommand r.1).pretty
+                  catch _ => pure "(failed to pretty-print def)"
+                let instStr ← try pure (← Lean.PrettyPrinter.ppCommand r.2).pretty
+                  catch _ => pure "(failed to pretty-print instance)"
+                pure (some (defStr, instStr))
+              else pure none
+            return (r, (← get).messages, dt, pp)
+          -- `wrapAsync` gives the task its own name generators but copies the next macro scope, so two
+          -- tasks started from the same one would mint the same hygienic names: the next task starts a
+          -- range later.
+          liftCoreM <| modify fun st => { st with nextMacroScope := st.nextMacroScope + 1000000 }
+          started := started.push (key, some (← (act ()).asTask))
+        | _ => started := started.push (key, none)
+      pending := pending.push (compMeta, started)
+      continue
     for (key, globalName) in compMeta do
       match finalMemo[key]? with
       | some (.done indSched) =>
@@ -2303,6 +2458,8 @@ def compileSpecComponents (components : List (List SpecKey))
           let (defCmd, instCmd) ← liftTermElabM <|
             compileInductiveSchedule indSched globalName compSiblings specConstraints
           codegenNs := codegenNs + ((← IO.monoNanosNow) - tGen0)
+          if reportTimers then
+            timerLog s!"  codegen {key.inductiveName}{key.outputIndices} {repr key.deriveSort}: {((← IO.monoNanosNow) - tGen0) / 1000000} ms"
           defCmds := defCmds.push defCmd
           instCmds := instCmds.push instCmd
           -- Pretty-print to strings only for the rich widget's code dropdowns.
@@ -2320,28 +2477,292 @@ def compileSpecComponents (components : List (List SpecKey))
             compiledCodeMap := compiledCodeMap.insert key (defStr, instStr)
         catch e =>
           logWarning m!"Failed to compile {key.inductiveName}{key.outputIndices}{repr key.deriveSort}: {e.toMessageData}"
-      | _ => logWarning m!"No schedule found for {key.inductiveName}{key.outputIndices}"
+      | _ =>
+        -- A non-inductive head (`LE.le`, `Not`, …) never has a schedule: the emitted code calls its
+        -- `DecOpt` instance, which the existence check cannot always see with the arguments left open,
+        -- and whose absence the call site reports itself.
+        if ← isInductive key.inductiveName then
+          logWarning m!"No schedule found for {key.inductiveName}{key.outputIndices}"
+    compiledComponents := compiledComponents.push (compMeta, defCmds, instCmds)
+  -- The parallel tasks' code, in the components' order.
+  for (compMeta, started) in pending do
+    let mut defCmds : Array (TSyntax `command) := #[]
+    let mut instCmds : Array (TSyntax `command) := #[]
+    for (key, t?) in started do
+      match t? with
+      | some t =>
+        match ← IO.wait t with
+        | .ok ((defCmd, instCmd), msgs, dt, pp?) =>
+          for m in msgs.toList do logMessage m
+          codegenNs := codegenNs + dt
+          if let some pp := pp? then compiledCodeMap := compiledCodeMap.insert key pp
+          defCmds := defCmds.push defCmd
+          instCmds := instCmds.push instCmd
+        | .error e =>
+          logWarning m!"Failed to compile {key.inductiveName}{key.outputIndices}{repr key.deriveSort}: {e.toMessageData}"
+      | none =>
+        if ← isInductive key.inductiveName then
+          logWarning m!"No schedule found for {key.inductiveName}{key.outputIndices}"
     compiledComponents := compiledComponents.push (compMeta, defCmds, instCmds)
   if reportTimers then
     logInfo m!"⏱ codegen+pp split (ms): codegen {codegenNs / 1000000}, pp {ppNs / 1000000}{if buildCodeMap then "" else " (pp skipped: richOutput off)"}"
+  if let some dir := dumpDir? then
+    IO.FS.createDirAll dir
+    let modName := (← getMainModule).toString
+    let h ← IO.FS.Handle.mk (System.FilePath.mk dir / "components.jsonl") .append
+    for (compMeta, _, _) in compiledComponents do
+      let mut members : Array Json := #[]
+      for (key, gn) in compMeta do
+        let some (defStr, instStr) := compiledCodeMap[key]? | continue
+        IO.FS.writeFile (System.FilePath.mk dir / s!"{gn}.lean") (defStr ++ "\n\n" ++ instStr ++ "\n")
+        members := members.push (Json.mkObj [("name", toJson gn.toString),
+          ("sort", toJson (toString (repr key.deriveSort))),
+          ("defLines", toJson (defStr.splitOn "\n").length),
+          ("instLines", toJson (instStr.splitOn "\n").length)])
+      unless members.isEmpty do
+        h.putStrLn (Json.compress (Json.mkObj [("module", toJson modName), ("members", Json.arr members)]))
   return (compiledComponents, compiledCodeMap)
+
+/-- A per-component timing line. Lean captures a command's standard streams until the command ends, so
+    to watch a long `derive_mutual` the line also goes, as it happens, to the file `SPECIMEN_TIMER_LOG`
+    names. -/
+private def timerLine (line : String) : CommandElabM Unit := do
+  logInfo line
+  timerLog line
+
+/-- A call of a soundness hook, recorded by `specimen.deferSound` for `#specimen_sound_replay`: a
+component's generators (or enumerators, proved like them), its enumerators' searches, or its
+checkers with the enumerators of their block. -/
+inductive SoundCall where
+  | gens (gs : Array (Name × Name × List Nat))
+  | search (ens : Array Name)
+  | check (withEns : Array (Name × Name × List Nat)) (cks : Array (Name × Name))
+  deriving Inhabited
+
+/-- The soundness steps `specimen.deferSound` recorded, in order. -/
+initialize specimenSoundCallsExt : SimplePersistentEnvExtension SoundCall (Array SoundCall) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := fun s e => s.push e
+    addImportedFn := fun as => as.foldl (· ++ ·) #[] }
+
+/-- Run a recorded soundness step, with the theorems proved so far. A worker whose law is already in the
+environment is left out, so replaying a derivation twice (a file that replays after importing one that
+did) declares nothing again; the search hook leaves out its own the same way. -/
+def runSoundCall (c : SoundCall) (soundNames : Array Name) : CommandElabM Unit := do
+  let env ← getEnv
+  match c with
+  | .gens gs =>
+    let gs := gs.filter fun (w, _, _) => !env.contains (w ++ `sound)
+    unless gs.isEmpty do
+      if let some h ← specimenSoundHook.get then h gs soundNames
+  | .search ens => if let some h ← specimenEnumSoundHook.get then h ens soundNames
+  | .check w cks =>
+    let w := w.filter fun (n, _, _) => !env.contains (n ++ `sound)
+    let cks := cks.filter fun (n, _) => !env.contains (n ++ `checkSound)
+    unless cks.isEmpty do
+      if let some h ← specimenCheckSoundHook.get then h w cks soundNames
+
+/-- The theorems a soundness step proves, those it did. -/
+def soundCallNames (c : SoundCall) (env : Environment) : Array Name :=
+  let ws : Array Name := match c with
+    | .gens gs => gs.map (·.1)
+    | .search ens => ens
+    | .check w cks => w.map (·.1) ++ cks.map (·.1)
+  let cands := ws.foldl (fun acc w => acc ++ #[w ++ `sound, w ++ `checkSound, w ++ `searchFinds,
+    w ++ `searchSound]) #[]
+  cands.filter env.contains
+
+/-- `#specimen_sound_replay`: the soundness steps an imported `derive_mutual` recorded
+(`specimen.deferSound`), run here in order. -/
+syntax "#specimen_sound_replay" : command
+
+elab_rules : command
+  | `(#specimen_sound_replay) => do
+    let calls := specimenSoundCallsExt.getState (← getEnv)
+    let mut soundNames : Array Name := #[]
+    for (w, _) in Specimen.derivedWorkers (← getEnv) do
+      for suffix in [`sound, `checkSound, `searchSound, `searchFinds] do
+        if (← getEnv).contains (w ++ suffix) then soundNames := soundNames.push (w ++ suffix)
+    for c in calls do
+      runSoundCall c soundNames
+      for n in soundCallNames c (← getEnv) do
+        unless soundNames.contains n do soundNames := soundNames.push n
 
 /-- Emit compiled SCC components: each multi-def component as a single `mutual … end`
     block, single defs directly, followed by their instances at the given visibility. -/
 def emitSpecComponents
     (compiledComponents : Array (Array (SpecKey × Name) × Array (TSyntax `command) × Array (TSyntax `command)))
-    (attrKind : AttributeKind) : CommandElabM Unit := do
-  for (_compMeta, defCmds, instCmds) in compiledComponents do
-    if defCmds.isEmpty then continue
+    (attrKind : AttributeKind) (roots : List (Name × List Nat × DeriveSort) := []) : CommandElabM Unit := do
+  let basalt := Lean.Option.get (← getOptions) specimen.emitBasalt
+  -- The laws are about the Basalt reading of the code: without it there is nothing to prove them of.
+  if Lean.Option.get (← getOptions) specimen.emitSound && !basalt then
+    throwError "specimen.emitSound has no effect without specimen.emitBasalt: the laws are about the \
+      Basalt reading of the derived code. Set specimen.emitBasalt, or turn specimen.emitSound off."
+  let deferSound := Lean.Option.get (← getOptions) specimen.deferSound
+  let dispatch (c : SoundCall) (names : Array Name) : CommandElabM Unit :=
+    if deferSound then modifyEnv (specimenSoundCallsExt.addEntry · c) else runSoundCall c names
+  let sound ← if basalt && Lean.Option.get (← getOptions) specimen.emitSound then
+      match ← specimenSoundHook.get with
+      | some hook => pure (some hook)
+      | none => throwError "specimen.emitSound needs `import Specimen.Correctness.SoundOf`"
+    else pure none
+  -- the enumerators' and checkers' soundness hooks, needed when the derivation has either: without
+  -- them their laws would be left out, and nothing downstream says which are missing
+  if sound.isSome then
+    let sorts := compiledComponents.toList.flatMap fun (m, _, _) => m.toList.map (·.1.deriveSort)
+    if sorts.contains .Enumerator && (← specimenEnumSoundHook.get).isNone then
+      throwError "specimen.emitSound with an enumerator needs `import Specimen.Correctness.EnumSoundOf`"
+    if sorts.contains .Checker && (← specimenCheckSoundHook.get).isNone then
+      throwError "specimen.emitSound with a checker needs `import Specimen.Correctness.CheckSoundOf`"
+  -- A worker is declared in the current namespace; one from an earlier command may be elsewhere.
+  let declared (w : Name) : CommandElabM Name := do
+    let w' := (← getCurrNamespace) ++ w
+    return if (← getEnv).contains w' then w' else w
+  -- The soundness theorems so far, the facts for the next component's proofs.
+  let mut soundNames : Array Name := #[]
+  -- The laws of producers an earlier command derived, possibly in another namespace or module: a
+  -- component that reuses its instance calls its worker, whose name this command cannot predict.
+  if sound.isSome then
+    for (w, _) in Specimen.derivedWorkers (← getEnv) do
+      for suffix in [`sound, `checkSound, `searchSound] do
+        if (← getEnv).contains (w ++ suffix) then soundNames := soundNames.push (w ++ suffix)
+  -- A component's definitions and instances.
+  let emitDefs (compMeta : Array (SpecKey × Name)) (defCmds instCmds : Array (TSyntax `command)) :
+      CommandElabM Unit := do
+    -- A dependency derived under Basalt although a hand-written Plausible instance exists: the derived
+    -- code needs a `BacktrackGenFor`, so the hand-written generator is not the one that runs. Said here,
+    -- before the derived instances exist, because the scheduler's search discards its own messages.
+    if basalt then
+      for (key, _) in compMeta do
+        -- (a root is the mode the user asked for: deriving it is no bypass)
+        let isRoot := roots.contains (key.inductiveName, key.outputIndices, key.deriveSort)
+        if (key.deriveSort == .Generator || key.deriveSort == .Enumerator) && !isRoot then
+          -- A `BacktrackGenFor` (`EnumFor`) also satisfies the Plausible check, through the bridge, so a
+          -- hand-written Plausible instance is bypassed only when no Basalt instance exists yet.
+          let bypassed ← liftTermElabM do
+            try pure ((← instanceExistsFor key (plausible := true)) && !(← instanceExistsFor key))
+            catch _ => pure false
+          if bypassed then
+            let (old, new, what) := if key.deriveSort == .Generator
+              then ("ArbitrarySizedSuchThat", "BacktrackGenFor", "generator")
+              else ("EnumSizedSuchThat", "EnumFor", "enumerator")
+            logWarning m!"{key.inductiveName} has an `{old}` instance but no `{new}` instance, which \
+              code derived under `specimen.emitBasalt` calls. Deriving one instead; to keep the \
+              hand-written {what}, give it a `{new}` counterpart."
+    let tDef ← IO.monoNanosNow
+    let nc := Lean.Option.get (← getOptions) specimen.noncomputableDefs
+    let defCmds := if nc then defCmds.map markNoncomputable else defCmds
+    -- (no info trees for the derived code: the whole derivation is one command, whose trees would
+    -- grow with every component, and nothing reads them)
+    let noInfo := (← IO.getEnv "SPECIMEN_DEFS_INFO").isNone
+    let elabC (c : TSyntax `command) : CommandElabM Unit :=
+      if noInfo then withEnableInfoTree false (elabCommand c) else elabCommand c
     if defCmds.size > 1 then
-      elabCommand (← `(command| mutual $defCmds* end))
+      elabC (← `(command| mutual $defCmds* end))
     else
-      elabCommand defCmds[0]!
+      elabC defCmds[0]!
+    let visibility := Specimen.WorkerVisibility.ofAttrKind attrKind (← getCurrNamespace) (← getMainModule)
+    for (key, w) in compMeta do
+      modifyEnv (Specimen.specimenWorkerExt.addEntry ·
+        (← declared w, { sort := key.deriveSort, rel := key.inductiveName, outs := key.outputIndices,
+                         visibility }))
+    let tInst ← IO.monoNanosNow
     for instCmd in instCmds do
-      elabCommand (setInstanceVisibility instCmd attrKind)
+      let c := setInstanceVisibility instCmd attrKind
+      elabC (if nc then markNoncomputable c else c)
+    if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
+      timerLog s!"  defs {compMeta.toList.map (·.1.inductiveName)} ({defCmds.size}): {((← IO.monoNanosNow) - tDef) / 1000000} ms (defs {(tInst - tDef) / 1000000}, instances {((← IO.monoNanosNow) - tInst) / 1000000})"
+  -- Proving in parallel, every definition first: adding one waits for the kernel to have checked every
+  -- proof started before it, so definitions after a component's proofs would wait for them.
+  let defsFirst := sound.isSome && Lean.Option.get (← getOptions) specimen.parallelProofs
+  if defsFirst then
+    for (compMeta, defCmds, instCmds) in compiledComponents do
+      unless defCmds.isEmpty do emitDefs compMeta defCmds instCmds
+  for (compMeta, defCmds, instCmds) in compiledComponents do
+    -- A component derived before, by an earlier command, has its theorems already if it was proved.
+    for (_, w) in compMeta do
+      for suffix in [`sound, `checkSound, `searchFinds, `searchSound] do
+        let s := (← declared w) ++ suffix
+        if (← getEnv).contains s && !soundNames.contains s then
+          soundNames := soundNames.push s
+    if defCmds.isEmpty then continue
+    unless defsFirst do emitDefs compMeta defCmds instCmds
+    -- A mutual block of checkers with the enumerators they search with, which call them back: each
+    -- needs the other's law, so the enumerators are proved sound with the checkers, in one induction,
+    -- after their searches' `searchFinds`, which does not.
+    let joint := defCmds.size > 1 && compMeta.any (·.1.deriveSort == .Checker) &&
+      compMeta.any (·.1.deriveSort == .Enumerator)
+    -- A derived enumerator is a generator read at another monad: it is proved sound at `SGen` alike,
+    -- apart from the generators, so that one that does not close cannot take them down with it.
+    if sound.isSome && !joint then
+      let ens ← (compMeta.filter fun (k, _) => k.deriveSort == .Enumerator).mapM fun (k, w) =>
+        return (← declared w, k.inductiveName, k.outputIndices)
+      let ens ← ens.filterM fun (w, _, _) => return !(← getEnv).contains (w ++ `sound)
+      unless ens.isEmpty do
+        dispatch (.gens ens) soundNames
+        for (w, _, _) in ens do
+          if (← getEnv).contains (w ++ `sound) then soundNames := soundNames.push (w ++ `sound)
+    if sound.isSome then
+      let gens ← (compMeta.filter fun (k, _) => k.deriveSort == .Generator).mapM fun (k, w) =>
+        return (← declared w, k.inductiveName, k.outputIndices)
+      let gens ← gens.filterM fun (w, _, _) => return !(← getEnv).contains (w ++ `sound)
+      unless gens.isEmpty do
+        if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
+          timerLog s!"▶ sound {gens.toList.map (·.2.1)} ({soundNames.size} facts)"
+        let t0 ← IO.monoNanosNow
+        dispatch (.gens gens) soundNames
+        if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
+          let proved := (← getEnv).contains (gens[0]!.1 ++ `sound)
+          timerLine s!"⏱ sound {gens[0]!.2.1} ({gens.size} workers): {((← IO.monoNanosNow) - t0) / 1000000} ms{if proved then "" else " NOT PROVED"}"
+        for (w, _, _) in gens do
+          if (← getEnv).contains (w ++ `sound) then soundNames := soundNames.push (w ++ `sound)
+    if sound.isSome then
+      if (← specimenEnumSoundHook.get).isSome then
+        let ens ← (compMeta.filter fun (k, _) => k.deriveSort == .Enumerator).mapM fun (_, w) => declared w
+        let ens ← ens.filterM fun w => return !(← getEnv).contains (w ++ `searchFinds)
+        unless ens.isEmpty do
+          let t0 ← IO.monoNanosNow
+          dispatch (.search ens) soundNames
+          if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
+            let proved := (← getEnv).contains (ens[0]! ++ `searchFinds)
+            timerLine s!"⏱ search {ens[0]!} ({ens.size} workers): {((← IO.monoNanosNow) - t0) / 1000000} ms{if proved then "" else " NOT PROVED"}"
+          for w in ens do
+            for suffix in [`searchFinds, `searchSound] do
+              if (← getEnv).contains (w ++ suffix) then soundNames := soundNames.push (w ++ suffix)
+    -- The checkers, after the enumerators they search with; the generators of later components use
+    -- their laws.
+    if sound.isSome then
+      if (← specimenCheckSoundHook.get).isSome then
+        let cks ← (compMeta.filter fun (k, _) => k.deriveSort == .Checker).mapM fun (k, w) =>
+          return (← declared w, k.inductiveName)
+        let cks ← cks.filterM fun (w, _) => return !(← getEnv).contains (w ++ `checkSound)
+        let withEns ← if joint then
+            let ens ← (compMeta.filter fun (k, _) => k.deriveSort == .Enumerator).mapM fun (k, w) =>
+              return (← declared w, k.inductiveName, k.outputIndices)
+            ens.filterM fun (w, _, _) => return !(← getEnv).contains (w ++ `sound)
+          else pure #[]
+        unless cks.isEmpty do
+          let t0 ← IO.monoNanosNow
+          dispatch (.check withEns cks) soundNames
+          if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
+            let proved := (← getEnv).contains (cks[0]!.1 ++ `checkSound)
+            timerLine s!"⏱ check {cks[0]!.2} ({cks.size} workers): {((← IO.monoNanosNow) - t0) / 1000000} ms{if proved then "" else " NOT PROVED"}"
+          for (w, _) in cks do
+            if (← getEnv).contains (w ++ `checkSound) then soundNames := soundNames.push (w ++ `checkSound)
+          for (w, _, _) in withEns do
+            if (← getEnv).contains (w ++ `sound) then soundNames := soundNames.push (w ++ `sound)
+          -- the enumerators' searches' soundness, which needed theirs
+          if joint then
+            if (← specimenEnumSoundHook.get).isSome then
+              let ens ← (compMeta.filter fun (k, _) => k.deriveSort == .Enumerator).mapM fun (_, w) => declared w
+              let ens ← ens.filterM fun w => return !(← getEnv).contains (w ++ `searchSound)
+              unless ens.isEmpty do dispatch (.search ens) soundNames
+              for w in ens do
+                if (← getEnv).contains (w ++ `searchSound) then soundNames := soundNames.push (w ++ `searchSound)
 
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do
+  (resetDerivationCaches : IO Unit)
   let attrKind ← liftMacroM (Lean.Elab.toAttributeKind stx[0])
   let specEntries := stx[2].getSepArgs
   withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
@@ -2395,6 +2816,27 @@ def elabDeriveMutual : CommandElab := fun stx => do
         for (indName, outIdxs, _, ds) in specMeta do
           let key : SpecKey := { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds }
           let _ ← liftTermElabM <| deriveBestInductiveSchedule key memo
+        -- `specimen.cycleFixpoint`: a cycle's members were chosen against a placeholder for the mode
+        -- then in progress, and its root against them; re-derive them all, each reading the others
+        -- at their derived scores, until no score changes.
+        let rounds := Lean.Option.get (← getOptions) specimen.cycleFixpoint
+        for round in [:rounds] do
+          let keys := (← (memoCycleLow.get : IO _)).toList.map (·.1) ++ (← (memoCycleRoots.get : IO _)).toList
+          if keys.isEmpty then break
+          (memoCycleLow.set {} : IO Unit)
+          (memoCycleRoots.set {} : IO Unit)
+          let before ← memo.get
+          let fp (e : Option MemoEntry) : String := match e with
+            | some (.done s) => toString (s.ctorStats.map fun (n, _, _, sc) => (n, sc.reprFn sc.val))
+            | _ => "-"
+          let mut changed : Array SpecKey := #[]
+          for k in keys do
+            memo.modify (·.erase k)
+            let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo
+            if fp before[k]? != fp (← memo.get)[k]? then changed := changed.push k
+          logInfo m!"specimen.cycleFixpoint: round {round + 1}: {keys.length} re-derived, \
+            {changed.size} changed{if changed.isEmpty then "" else s!": {changed.toList.map fun k => s!"{k.inductiveName}{k.outputIndices}"}"}"
+          if changed.isEmpty then break
         let tSearch ← IO.monoMsNow
         -- DFS from roots to find actually-used deps
         let finalMemo ← memo.get
@@ -2402,6 +2844,21 @@ def elabDeriveMutual : CommandElab := fun stx => do
         for (indName, outIdxs, _, ds) in specMeta do
           let key : SpecKey := { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds }
           usedKeys := collectUsedDeps key finalMemo usedKeys
+        if Lean.Option.get (← getOptions) specimen.reportRejections then
+          let mut lines : Array String := #[]
+          let mut rules : Nat := 0
+          for key in usedKeys.toList do
+            unless key.deriveSort == .Generator || key.deriveSort == .Enumerator do continue
+            let some (.done s) := finalMemo[key]? | continue
+            if s.alreadyExists then continue
+            for (ctor, (steps, _)) in s.baseSchedules ++ s.recSchedules do
+              rules := rules + 1
+              let pts ← liftTermElabM <| Specimen.Rejections.rejectionPoints steps
+              for pt in pts do
+                lines := lines.push s!"{key.inductiveName.getString!}{key.outputIndices} {repr key.deriveSort} {ctor.getString!}: {pt}"
+          let sorted := lines.qsort (· < ·)
+          for l in sorted do timerLog s!"  REJECT {l}"
+          logInfo m!"rejection points: {sorted.size} in {rules} rules\n{"\n".intercalate sorted.toList}"
         -- Add all used deps to specMeta (so they're included in the mutual block)
         for key in usedKeys.toList do
           let inBlock := specMeta.any fun (sIndName, sOutIdxs, _, sDs) =>
@@ -2463,7 +2920,10 @@ def elabDeriveMutual : CommandElab := fun stx => do
             displayConstraintMap := displayConstraintMap.insert key merged
         -- Warn about required constraints that Specimen cannot provide
         let providedConstraints : Std.HashSet Name := Std.HashSet.ofList
-          [``Plausible.Arbitrary, ``Enum, ``DecidableEq]
+          ([``Plausible.Arbitrary, ``Enum, ``DecidableEq] ++
+            -- Under Basalt a type parameter's binder is `Basalt.ArbitrarySized`, which the caller supplies.
+            (if Lean.Option.get (← getOptions) specimen.emitBasalt then [Name.mkStr2 "Basalt" "ArbitrarySized"]
+             else []))
         for (key, cs) in constraintMap.toList do
           if cs.isEmpty then continue
           let numArgs ← liftTermElabM do
@@ -2493,21 +2953,23 @@ def elabDeriveMutual : CommandElab := fun stx => do
                   | _ => false
                 let isInternal := usedKeys.toList.any (·.inductiveName == indName)
                 if !hasTP && !isInternal then
-                  let tcName := match ps with
-                    | .Generator => ``Plausible.Arbitrary
-                    | .Enumerator => ``Enum
+                  -- Under Basalt, the classes the emitted code draws unconstrained values through.
+                  -- A checker is compiled off the Basalt path and draws through `Enum`, as its
+                  -- binders say (`computeSpecConstraints`).
+                  let basalt := Lean.Option.get (← getOptions) specimen.emitBasalt
+                    && key.deriveSort != .Checker
+                  let tcName := match basalt, ps with
+                    | true, _ => Name.mkStr2 "Basalt" "ArbitrarySized"
+                    | false, .Generator => ``Plausible.Arbitrary
+                    | false, .Enumerator => ``Enum
+                  -- The type is checked as written, arguments included: with its arguments left as
+                  -- metavariables, a parametrized type's instance (`Enum (List α)`, which needs `Enum α`)
+                  -- cannot resolve, and the check reported instances that exist. If the type does not
+                  -- elaborate here, the emitted code reports a missing instance itself.
                   let instExists ← liftTermElabM <| Meta.withNewMCtxDepth do
                     try
-                      let depInfo ← getConstInfoInduct indName
-                      let indLevels ← depInfo.levelParams.mapM (fun _ => do
-                        let lv ← Meta.mkFreshLevelMVar; pure (.succ lv))
-                      let depArgTypes ← getComponentsOfArrowType depInfo.type
-                      let depArgTypes := depArgTypes.pop
-                      let mut ty := Lean.mkConst indName indLevels
-                      for _ in [:depArgTypes.size] do
-                        let argTy := (← inferType ty).bindingDomain!
-                        let mvar ← Meta.mkFreshExprMVar argTy
-                        ty := .app ty mvar
+                      let tyStx ← constructorExprToTSyntaxTerm (.TyCtor indName args)
+                      let ty ← Term.withoutErrToSorry (Term.elabType tyStx)
                       let instTy ← mkAppM tcName #[ty]
                       return (← Meta.synthInstance? instTy).isSome
                     catch _ => pure true
@@ -3034,12 +3496,18 @@ def elabDeriveMutual : CommandElab := fun stx => do
               logInfo m!"  ● {specDescs.head!}"
         -- Emit compiled components (mutual blocks + instances) — shared with the tactic
         let tWidget ← IO.monoMsNow
+        -- The specs the user wrote come first in `specMeta`; auto-derived dependencies follow them.
         emitSpecComponents compiledComponents attrKind
+          ((specMeta.toList.take specEntries.size).map fun (r, os, _, ds) => (r, os, ds))
         let tEmit ← IO.monoMsNow
         if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
           logInfo m!"⏱ derive_mutual phases (ms): search {tSearch - tStart}, scc {tSCC - tSearch}, constraints+checks {tPreCodegen - tSCC}, codegen+pp {tCodegen - tPreCodegen}, widget+text {tWidget - tCodegen}, emit/elab {tEmit - tWidget}  |  total {tEmit - tStart}"
       else
-        -- Fallback: no auto-derive, use old per-entry compilation
+        -- Fallback: no auto-derive, use old per-entry compilation. It emits no laws, so a law asked for
+        -- would go unproved without a word.
+        if Lean.Option.get (← getOptions) specimen.emitSound then
+          throwError "specimen.emitSound has no effect without specimen.autoDeriveDeps: the derivation \
+            without it emits no laws. Set specimen.autoDeriveDeps, or turn specimen.emitSound off."
         let siblings := specMeta.toList
         let mut defCmds : Array (TSyntax `command) := #[]
         let mut instCmds : Array (TSyntax `command) := #[]
@@ -3063,5 +3531,10 @@ def elabDeriveMutual : CommandElab := fun stx => do
           instCmds := instCmds.push instCmd
         let mutualCmd ← `(command| mutual $defCmds* end)
         elabCommand mutualCmd
+        for (rel, outs, w, sort) in specMeta do
+          let w' := (← getCurrNamespace) ++ w
+          let w := if (← getEnv).contains w' then w' else w
+          let visibility := Specimen.WorkerVisibility.ofAttrKind attrKind (← getCurrNamespace) (← getMainModule)
+          modifyEnv (Specimen.specimenWorkerExt.addEntry · (w, { sort, rel, outs, visibility }))
         for instCmd in instCmds do
           elabCommand (setInstanceVisibility instCmd attrKind)

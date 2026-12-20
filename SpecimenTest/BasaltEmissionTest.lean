@@ -7,7 +7,7 @@ import Specimen.Basalt
 The rest of the suite exercises the Basalt path only when the whole library is built with the flag on.
 This file sets it itself, so the default build covers the main emission shapes: a `DecOpt` premise, a
 recursive call, a delegated `BacktrackGenFor` producer, an unconstrained value of a datatype with a
-derived `Basalt.ArbitraryFueled`, and `derive_mutual` with and without inputs. Each is checked to
+derived `Basalt.ArbitrarySized`, and `derive_mutual` with and without inputs. Each is checked to
 register a `BacktrackGenFor` instance and to generate only values satisfying its relation, run at
 `Plausible.Gen` through the bridge from seeded streams.
 
@@ -29,9 +29,10 @@ inductive Between : Nat → Nat → Nat → Prop where
   | here : ∀ lo hi, lo ≤ hi → Between lo hi lo
   | there : ∀ lo hi n, Between (lo + 1) hi n → Between lo hi n
 
--- The emitted shape: branches as functions, and at size 0 the recursive constructor as its
--- conclusion, cut off where it matches. `there`'s conclusion constrains no input, so it always does.
-/-- (1, fun (_ : Unit) => Specimen.truncated)] -/
+-- The emitted shape: branches as functions, and at size 0 the recursive constructors as one branch,
+-- each its conclusion, cut off where it matches. `there`'s conclusion constrains no input, so it
+-- always does.
+/-- (1, fun (_ : Unit) => Specimen.truncations [(Specimen.truncated : Specimen.Label _)])] -/
 #guard_msgs (substring := true, whitespace := lax) in
 derive_generator (fun lo hi => ∃ n, Between lo hi n)
 
@@ -50,11 +51,11 @@ inductive OneMod4 : Nat → Prop where
   | mk : n % 4 = 1 → OneMod4 n
 
 instance : BacktrackGenFor Nat (fun n => n % 4 = 1) where
-  gen size := do
+  gen size _ := do
     let k ← chooseNat 0 size
     pure (4 * k + 1)
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator ∃ n, OneMod4 n
 
 /-- info: true -/
@@ -64,13 +65,13 @@ derive_generator ∃ n, OneMod4 n
     (fun _ => ArbitrarySizedSuchThat.arbitrarySizedST (fun n => OneMod4 n) 10) 10 20261014
   return allSatisfy xs fun n => n % 4 == 1
 
-/-- A datatype drawn unconstrained, through its derived `Basalt.ArbitraryFueled`. -/
+/-- A datatype drawn unconstrained, through its derived `Basalt.ArbitrarySized`. -/
 inductive Tree where
   | leaf : Tree
   | node : Tree → Nat → Tree → Tree
   deriving Repr
 
-deriving instance Basalt.ArbitraryFueled for Tree
+deriving instance Basalt.ArbitrarySized for Tree
 
 inductive Elem : Nat → Tree → Prop where
   | here : Elem x (.node l x r)
@@ -80,7 +81,7 @@ def Tree.elem (x : Nat) : Tree → Bool
   | .leaf => false
   | .node l y r => x == y || l.elem x || r.elem x
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator (fun x => ∃ t, Elem x t)
 
 /-- info: true -/
@@ -129,7 +130,7 @@ inductive Below : Nat → Nat → Prop where
   | zero : Below 0 (n + 1)
   | succ : Below m n → Below (m + 1) (n + 1)
 
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(warning, drop info) in
 derive_mutual (fun n => ∃ m, Below m n)
 
 example (n : Nat) : BacktrackGenFor Nat (fun m => Below m n) := inferInstance
@@ -146,7 +147,7 @@ inductive Even : Nat → Prop where
   | z : Even 0
   | ss : ∀ n, Even n → Even (n + 2)
 
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(warning, drop info) in
 derive_mutual generator (∃ n, Even n)
 
 example : BacktrackGenFor Nat (fun n => Even n) := inferInstance

@@ -38,7 +38,7 @@ inductive Chain : Nat → Prop where
 inductive Guard : Nat → Nat → Prop where
   | mk : ∀ k, Chain k → Guard k 0
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_mutual generator (fun k => ∃ o, Guard k o)
 
 /-- Refutation-soundness of the *derived* `Chain` checker, as a hypothesis. `DerivedCheckerSoundness`
@@ -60,7 +60,7 @@ theorem guard_emitted_refute (iS : Nat) (hchain : ChainRefuteSound iS) :
   have branch : ∀ k : Nat,
       Refutes ((match @DecOpt.decOpt (Chain k) _ iS with
          | .ok true =>
-             @BacktrackGenFor.gen Nat (fun o => o = 0) _ SGen _ _ _ _ _ iS >>= fun o => pure o
+             @BacktrackGenFor.gen Nat (fun o => o = 0) _ SGen _ _ _ _ _ _ iS iS >>= fun o => pure o
          | .ok false => Specimen.refute
          | _ => Specimen.inconclusive) : SGen Nat) →
       ∀ o, ¬ Guard k o := by

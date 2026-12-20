@@ -66,7 +66,7 @@ specimen_test (∀ n : Nat, Even n → Even (Nat.succ n))
 specimen_test (∀ a b c : Nat, Add3 a b c → Add3 a c b)
 
 -- Test 8: the `specimen` tactic on a true property. It is a diagnostic and leaves the goal
--- open, so `sorry` closes it; the assertion is on the reported test count.
+-- open, so `sorry` closes it (the one warning dropped here); the assertion is on the reported test count.
 /-- info: 100 tests passed (0 discarded) -/
 #guard_msgs (info, drop info, substring := true, drop warning) in
 example : ∀ n : Nat, Even n → Even (n + 2) := by
@@ -85,14 +85,14 @@ example (n : Nat) (h : Even n) : Even (n + 2) := by
 error: Found counter-example!
   n : Nat := 0
 -/
-#guard_msgs (error, drop info, substring := true, drop warning) in
+#guard_msgs (error, drop info, substring := true) in
 example : ∀ n : Nat, Even n → Even (Nat.succ n) := by
   specimen
   sorry
 
 -- Test 11: `specimen` tactic with size config
 /-- error: Found counter-example! -/
-#guard_msgs (error, drop info, substring := true, drop warning) in
+#guard_msgs (error, drop info, substring := true) in
 example : ∀ a b c : Nat, Add3 a b c → Add3 a c b := by
   specimen (min := 10, max := 20)
   sorry
@@ -103,7 +103,7 @@ inductive Leq : Nat → Nat → Prop where
   | succ : Leq m n → Leq m.succ n.succ
 
 /-- error: Found counter-example! -/
-#guard_msgs (error, drop info, substring := true, drop warning) in
+#guard_msgs (error, drop info, substring := true) in
 specimen_test (min := 100) (∀ a b : Nat, Leq a b → Leq b a)
 
 -- === B: List append commutativity (false) — joint list constraint ===
@@ -112,7 +112,7 @@ inductive Appended : List Nat → List Nat → List Nat → Prop where
   | cons : Appended xs ys zs → Appended (x :: xs) ys (x :: zs)
 
 /-- error: Found counter-example! -/
-#guard_msgs (error, drop info, substring := true, drop warning) in
+#guard_msgs (error, drop info, substring := true) in
 specimen_test (min := 4) (∀ xs ys zs : List Nat, Appended xs ys zs → Appended ys xs zs)
 
 -- === C: Tree membership bug (false) — tree-valued counterexample ===
@@ -123,7 +123,7 @@ inductive Tree where
 
 -- The Basalt counterpart of `Arbitrary Tree`, for `specimen.emitBasalt`. Declared before the
 -- `specimen_test` below, which generates `Tree`s.
-deriving instance Basalt.ArbitraryFueled for Tree
+deriving instance Basalt.ArbitrarySized for Tree
 
 inductive Elem : Nat → Tree → Prop where
   | here  : Elem x (.node l x r)
@@ -131,7 +131,7 @@ inductive Elem : Nat → Tree → Prop where
   | right : Elem x r → Elem x (.node l y r)
 
 /-- error: Found counter-example! -/
-#guard_msgs (error, drop info, substring := true, drop warning) in
+#guard_msgs (error, drop info, substring := true) in
 specimen_test (max := 12) (∀ (x : Nat) (t : Tree), Elem x t → Elem x.succ t)
 
 -- === D: STLC type preservation with a buggy step relation ===
@@ -162,7 +162,7 @@ deriving instance Enum for type
 
 set_option specimen.shrink true in
 set_option specimen.scoreType "Scoring.BoundedGradedScore" in
-#guard_msgs (error, drop info, substring := true, drop warning) in
+#guard_msgs (error, drop info, substring := true) in
 specimen_test (min:=0, tests := 0) (∀ (e : term) (τ : type) (e' : term),
   typing [] e τ → step e e' → typing [] e' τ)
 

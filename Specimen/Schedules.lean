@@ -635,6 +635,13 @@ def collectNonRecDeps (steps : List ScheduleStep) : List ScheduleDep :=
              deriveSort := .Checker }
     | _ => none
 
+/-- Whether a schedule dependency is one the deriver may have to derive: a relation it produces from, or a
+    checker. A producer dependency with no output positions has nothing to produce (its outputs sit inside a
+    constructor of an argument, as in `e = .app x y`), and is served by an instance that already exists;
+    taking it as a spec only makes code generation fail on it, so it is left out. -/
+def needsDerivation (d : ScheduleDep) : Bool :=
+  d.kind == .checker || (d.kind == .relation && !d.outputIndices.isEmpty)
+
 /-- DFS from a root SpecKey through chosen schedules to find all actually-used dependencies. -/
 partial def collectUsedDeps (root : SpecKey) (memo : Std.HashMap SpecKey MemoEntry)
     (visited : Std.HashSet SpecKey := {}) : Std.HashSet SpecKey :=
@@ -645,7 +652,7 @@ partial def collectUsedDeps (root : SpecKey) (memo : Std.HashMap SpecKey MemoEnt
     | some (.done indSched) =>
       let allSchedules := indSched.baseSchedules ++ indSched.recSchedules
       let deps := allSchedules.flatMap (fun (_, (steps, _)) => collectNonRecDeps steps)
-      let relDeps := deps.filter (fun d => d.kind == .relation || d.kind == .checker)
+      let relDeps := deps.filter needsDerivation
       relDeps.foldl (fun acc dep =>
         let depKey : SpecKey := { inductiveName := dep.inductiveName, outputIndices := dep.outputIndices, deriveSort := dep.deriveSort }
         collectUsedDeps depKey memo acc) visited
@@ -659,7 +666,7 @@ def computeSpecSCC (usedKeys : List SpecKey) (memo : Std.HashMap SpecKey MemoEnt
     | some (.done indSched) =>
       let allScheds := indSched.baseSchedules ++ indSched.recSchedules
       let deps := allScheds.flatMap (fun (_, (steps, _)) => collectNonRecDeps steps)
-      let relDeps := deps.filter (fun d => d.kind == .relation || d.kind == .checker)
+      let relDeps := deps.filter needsDerivation
       let depKeys := relDeps.map (fun d => SpecKey.mk d.inductiveName d.outputIndices d.deriveSort [])
       depKeys.filter (usedKeys.contains ·)
     | _ => []
@@ -696,5 +703,85 @@ def countSizeConsumingCalls (targetInductive : Name) (steps : List ScheduleStep)
     | .SuchThat _ src _ => if isSameInductive src then acc + 1 else acc
     | .Check src _ => if isSameInductive src then acc + 1 else acc
     | _ => acc) 0
+
+/-! ## Provenance of memo entries
+
+While a mode is derived, scoring its candidates can read a mode still in progress (a mutual or
+recursive dependency), whose score is not known yet. An entry completed after such a read is
+*cycle-dependent*: its score depends on the placeholder it read and on which derivations were in
+progress, not only on its key. As in QuickChick 3.0's `modeMemo`, a derivation records its nesting
+depth while in progress, and one completes cycle-independent when every provisional entry it read
+started at its own depth or deeper (Tarjan's low-link). A score that bounds completions treats a
+cycle-dependent entry, like one in progress or not yet derived, optimistically. -/
+
+/-- The depth of each derivation in progress. -/
+initialize memoInProgressDepth : IO.Ref (Std.HashMap SpecKey Nat) ← IO.mkRef {}
+/-- The depth of the derivation running now (`0` outside every derivation). -/
+initialize memoDepth : IO.Ref Nat ← IO.mkRef 0
+/-- The lowest depth of a provisional entry read by the derivation running now. -/
+initialize memoLowestProvisionalRead : IO.Ref Nat ← IO.mkRef 1000000000
+/-- Completed cycle-dependent entries, with the lowest depth their derivation read. -/
+initialize memoCycleLow : IO.Ref (Std.HashMap SpecKey Nat) ← IO.mkRef {}
+/-- Completed derivations that read a provisional entry at their own depth: the roots of the cycles
+whose members `memoCycleLow` holds, chosen against their members' placeholder-dependent scores. -/
+initialize memoCycleRoots : IO.Ref (Std.HashSet SpecKey) ← IO.mkRef {}
+/-- When set, scorers read every provisional entry optimistically (a bound on completions). -/
+initialize memoBoundMode : IO.Ref Bool ← IO.mkRef false
+
+/-- Forget every derivation's provenance. The refs outlive a command (and the language server's
+re-elaboration), so each fresh memo starts with this: provenance read from another command's memo would
+flag this one's entries provisional, and `cycleFixpoint` would re-derive the other command's keys. -/
+def resetMemoProvenance : IO Unit := do
+  memoInProgressDepth.set {}
+  memoDepth.set 0
+  memoLowestProvisionalRead.set 1000000000
+  memoCycleLow.set {}
+  memoCycleRoots.set {}
+
+/-- The folds `precomputeWeight` made so far, by their input (the weight term, names to unfold and
+binders, printed): the same constructor's weight recurs in every mode of its relation. Its key is the
+weight's syntax, not the definitions it unfolds, which the language server can change between
+elaborations of a command, so it is kept within one elaboration: `resetDerivationCaches`. -/
+initialize weightFoldCache : IO.Ref (Std.HashMap String (Lean.TSyntax `term × Bool)) ← IO.mkRef {}
+
+/-- What every derivation starts from: no provenance from another command's memo, and no weight folds
+made against definitions that may since have changed. Every elaborator that derives (`derive_mutual`
+with or without `autoDeriveDeps`, `derive_generator`, `derive_enumerator`, the `specimen` tactic)
+calls this first. -/
+def resetDerivationCaches : IO Unit := do
+  resetMemoProvenance
+  weightFoldCache.set {}
+
+/-- Record a read of `key`'s entry; `true` if it is provisional (in progress or cycle-dependent). -/
+def recordMemoRead (memo : Std.HashMap SpecKey MemoEntry) (key : SpecKey) : IO Bool := do
+  match memo[key]? with
+  | some .inProgress =>
+    if let some d := (← memoInProgressDepth.get)[key]? then
+      memoLowestProvisionalRead.modify (min · d)
+    return true
+  | some (.done _) =>
+    if let some low := (← memoCycleLow.get)[key]? then
+      memoLowestProvisionalRead.modify (min · low)
+      return true
+    return false
+  | _ => return false
+
+/-- Run a derivation of `key` with provenance tracking: on completion it is marked cycle-dependent
+if it read a provisional entry below its own depth, and that read propagates to its parent. -/
+def withMemoProvenance {m} [Monad m] [MonadLiftT IO m] [MonadFinally m] (key : SpecKey) (act : m α) :
+    m α := do
+  let depth := (← (memoDepth.get : IO Nat)) + 1
+  let savedLow ← (memoLowestProvisionalRead.get : IO Nat)
+  (memoDepth.set depth : IO Unit)
+  (memoLowestProvisionalRead.set 1000000000 : IO Unit)
+  (memoInProgressDepth.modify (·.insert key depth) : IO Unit)
+  try act
+  finally
+    let low ← (memoLowestProvisionalRead.get : IO Nat)
+    (memoInProgressDepth.modify (·.erase key) : IO Unit)
+    if low < depth then (memoCycleLow.modify (·.insert key low) : IO Unit)
+    if low == depth then (memoCycleRoots.modify (·.insert key) : IO Unit)
+    (memoLowestProvisionalRead.set (min savedLow (if low < depth then low else 1000000000)) : IO Unit)
+    (memoDepth.set (depth - 1) : IO Unit)
 
 end Schedules

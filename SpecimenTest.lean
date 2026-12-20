@@ -129,6 +129,12 @@ import SpecimenTest.InputFreeDeriveMutualTest
 import SpecimenTest.ArithIndexTest
 -- …and a type abbreviation used as a type argument is a type, not a function call
 import SpecimenTest.TypeAbbrevArgTest
+-- …and a match on a one-constructor structure emits no redundant failure arm
+import SpecimenTest.IrrefutableMatchTest
+-- Pattern coverage: the input-space trie and per-leaf scoring
+import SpecimenTest.PatternCoverageTest
+-- …and `scoped derive_mutual`: instances visible only where their namespace is open
+import SpecimenTest.ScopedInstanceTest
 -- …and a constructor a mode was derived without is reported under `trace.specimen.droppedCtors`
 import SpecimenTest.DroppedCtorsTraceTest
 -- …and a large mutual block of workers recurses structurally on `fuel`, not by well-founded recursion
@@ -181,10 +187,23 @@ import SpecimenTest.Interp.DiagnoseTest
 -- default build covers the Basalt path too. Test files that derive generators import `Specimen.Basalt`
 -- so the whole library can also be built with the flag on (see the comment in `lakefile.toml`).
 import SpecimenTest.BasaltEmissionTest
+import SpecimenTest.BasaltPort.SizeBoundedTest
+import SpecimenTest.BasaltEnumeratorTest
+import SpecimenTest.CheckerSearchTest
 -- …and without `Specimen.Basalt`, Basalt stays unloaded and the flag asks for the import
 import SpecimenTest.BasaltNotImportedTest
+-- …and a dependency with only a hand-written Plausible generator is derived for Basalt, not missed
+import SpecimenTest.BasaltDependencyLookupTest
 -- Constraint propagation for polymorphic dependencies (issue #38)
 import SpecimenTest.PolymorphicDepConstraints
+-- a derived generator draws the same at `Sampler` as at `BasaltSampler`
+import SpecimenTest.SamplerAgreementTest
+-- an anonymous parameter is a variable, in the deriver, the `specimen` tactic and the interpreter
+import SpecimenTest.AnonymousBinderTest
+-- every derivation starts from empty caches, and parallel code generation mints distinct names
+import SpecimenTest.DerivationCachesTest
+-- `specimen.emitSound` without `emitBasalt` or `autoDeriveDeps` is an error
+import SpecimenTest.EmitSoundFlagsTest
 
 -- Soundness and completeness proofs for derived producers (Computing Correctly with Inductive Relations)
 import Specimen.Correctness

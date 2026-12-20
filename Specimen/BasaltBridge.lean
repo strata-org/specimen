@@ -1,10 +1,15 @@
 import Specimen.Enum.BacktrackWith
+import Specimen.Enum.Search
+import Specimen.EnumeratorCombinators
 import Basalt.OptionT
 import Basalt.PlausibleGen
 import Plausible.Arbitrary
 import Plausible.ArbitraryFueled
 import Specimen.ArbitrarySizedSuchThat
+import Specimen.Enumerators
+import Specimen.GeneratorCombinators
 import Specimen.BasaltClasses
+import Specimen.Sampler
 
 /-!
 # Running Basalt-derived generators through Specimen's Plausible machinery
@@ -37,7 +42,9 @@ def BasaltSampler.toPlausibleGen (x : BasaltSampler α) : Plausible.Gen α := do
 end Specimen
 
 /-- A Basalt-derived generator runs as an `ArbitrarySizedSuchThat` by instantiating its generator monad
-at `Specimen.BasaltSampler` and turning its failures into Plausible's errors.
+at `Specimen.Sampler`, the one-layer form of `Specimen.BasaltSampler` (the same runs:
+`Specimen.SamplerAgreement`), and turning its failures into Plausible's errors. Its leaf size is
+Plausible's ambient size, which is what a Plausible-path generator's unconstrained values read.
 
 `priority := low`, so a hand-written or Plausible-path `ArbitrarySizedSuchThat` for the same relation
 still wins; this only fills in where none exists.
@@ -48,8 +55,8 @@ inconclusive). Inside the Basalt path the distinction is in the type; it becomes
 the boundary. -/
 instance (priority := low) {α : Type} {P : α → Prop} [BacktrackGenFor α P] :
     ArbitrarySizedSuchThat α P where
-  arbitrarySizedST size :=
-    (BacktrackGenFor.gen (P := P) (G := Specimen.BasaltSampler) size).toPlausibleGen
+  arbitrarySizedST size := do
+    (BacktrackGenFor.gen (P := P) (G := Specimen.Sampler) size (← Gen.getSize)).toPlausibleGen
 
 /-- A Basalt unconstrained generator is a Plausible one at `Plausible.Gen`. Low priority, so a native
 Plausible instance keeps winning and an existing test's distribution is unchanged. -/
@@ -57,8 +64,114 @@ instance (priority := low) [Basalt.Arbitrary α] : Plausible.Arbitrary α where
   arbitrary := Basalt.Arbitrary.arbitrary (G := Plausible.Gen)
 
 /-- Plausible's own `ArbitraryFueled → Arbitrary` instance then takes the fuel from its size. -/
-instance (priority := low) [Basalt.ArbitraryFueled α] : Plausible.ArbitraryFueled α where
-  arbitraryFueled n := Basalt.ArbitraryFueled.arbitraryFueled (G := Plausible.Gen) n
+instance (priority := low) [Basalt.ArbitrarySized α] : Plausible.ArbitraryFueled α where
+  arbitraryFueled n := Basalt.ArbitrarySized.arbitrarySized (G := Plausible.Gen) n
+
+/-- The values `index i, …, index (n - 1)` of a set, as a lazy list in index order. A value is
+computed only when the list is read that far, so a consumer that stops at its first success computes
+no further values. The set's shape is computed already: its cardinality, and for a `bind` every
+left-hand value, are known once the set is. -/
+def Specimen.Finite.lazyValues (n : Nat) (index : Fin n → α) (i : Nat) : LazyList α :=
+  if h : i < n then .lcons (index ⟨i, h⟩) (Thunk.mk fun _ => lazyValues n index (i + 1))
+  else .lnil
+termination_by n - i
+
+/-- A Basalt-derived enumerator's run at `ExceptT Exhaustion Finite`, as the lazy list Specimen's
+enumerator consumers read: each success, and each label as `Gen.outOfFuelError`, which a checker reads
+as inconclusive, computed as they are read (`lazyValues`). An undefined run (an infinite one, as a draw
+from a `Basalt.ArbitrarySized` instance that is not `SizeBounded` can be) is one inconclusive entry. -/
+def Specimen.toEnumeratorEntries (x : Specimen.Finite (Except Specimen.Exhaustion α)) :
+    LazyList (Except GenError α) :=
+  match x with
+  | .undef => LazyList.fromList [.error Gen.outOfFuelError]
+  | .mk n index => (fun
+      | .ok a => .ok a
+      | .error _ => .error Gen.outOfFuelError) <$> Specimen.Finite.lazyValues n index 0
+
+/-! ## What a derived checker asks of an enumeration
+
+A checker asks whether some value an enumeration lists makes its continuation true. Under
+`specimen.emitBasalt` it asks through these classes, which answer from the Basalt classes with
+`Specimen.Search`, stopping at the first success, and fall back to Specimen's lazy-list enumerators
+where only those exist. -/
+
+/-- A checker's answer as a search reads it. -/
+def Specimen.Verdict.ofCheck : Except GenError Bool → Specimen.Verdict
+  | .ok true => .yes
+  | .ok false => .no
+  | .error _ => .unknown
+
+/-- A search's answer as a checker reports it: undecided, or unfinished, is inconclusive. -/
+def Specimen.Verdict.toCheck : Specimen.Verdict → Except GenError Bool
+  | .yes => .ok true
+  | .no => .ok false
+  | .unknown | .undef => .error Gen.outOfFuelError
+
+/-- Whether some value satisfying `P`, enumerated with these budgets, satisfies the continuation. -/
+class Specimen.CheckerSearch (α : Type) (P : α → Prop) where
+  search : (size leafSize : Nat) → (α → Except GenError Bool) → Except GenError Bool
+
+instance {α : Type} {P : α → Prop} [EnumFor α P] : Specimen.CheckerSearch α P where
+  search size leafSize k :=
+    ((EnumFor.enum (P := P) (G := Specimen.Search) size leafSize).run
+      (Specimen.Verdict.ofCheck ∘ k)).toCheck
+
+instance (priority := low) {α : Type} {P : α → Prop} [EnumSizedSuchThat α P] :
+    Specimen.CheckerSearch α P where
+  search size leafSize k :=
+    EnumeratorCombinators.enumeratingOpt (EnumSizedSuchThat.enumSizedST P size) k leafSize
+
+/-- Whether some value of `α` up to the leaf size satisfies the continuation. -/
+class Specimen.CheckerSearchAll (α : Type) where
+  search : (leafSize : Nat) → (α → Except GenError Bool) → Except GenError Bool
+
+/-- A search over a Basalt generator's values, for a `Basalt.SizeBounded` one only: an unbounded generator
+(a hand-written geometric `Nat`, say) has infinitely many values at a size, and a search that finds no
+witness among them would never end. -/
+instance [Basalt.ArbitrarySized α] [Basalt.SizeBounded α] : Specimen.CheckerSearchAll α where
+  search leafSize k :=
+    ((Basalt.ArbitrarySized.arbitrarySized (G := Specimen.Search) leafSize).run
+      (Specimen.Verdict.ofCheck ∘ k)).toCheck
+
+instance (priority := low) [Enum α] : Specimen.CheckerSearchAll α where
+  search leafSize k := EnumeratorCombinators.enumerating Enum.enum k leafSize
+
+/-- `Char` and `String` are searched through their size-indexed enumerations, not through the sampler's
+`ArbitrarySized` instance: the sampler draws a string up to the size over every printable character, so
+at leaf size 3 a search would visit 866,000 strings, where `Enum String` lists a few dozen and still
+reaches every string at some size (`Specimen.charAt_surjective`, `Specimen.rootFloor`). -/
+instance (priority := high) : Specimen.CheckerSearchAll Char where
+  search leafSize k := EnumeratorCombinators.enumerating Enum.enum k leafSize
+
+instance (priority := high) : Specimen.CheckerSearchAll String where
+  search leafSize k := EnumeratorCombinators.enumerating Enum.enum k leafSize
+
+/-- An enumerator of a checker's own `derive_mutual` block, which the checker reaches directly
+rather than through `CheckerSearch`: the worker at `Search`, with its own budgets. -/
+def Specimen.searchWorker (s : Specimen.Search α) (k : α → Except GenError Bool) :
+    Except GenError Bool :=
+  (s.run (Specimen.Verdict.ofCheck ∘ k)).toCheck
+
+/-- A Basalt-derived enumerator runs as an `EnumSizedSuchThat`, read at `ExceptT Exhaustion Finite`:
+everything up to the size, by its law exactly what the enumerator can succeed with. A derived
+checker's premise is enumerated this way, at the checker's budget, its leaf size the size a checker
+hands an enumerator (`EnumeratorCombinators.enumeratingOpt`). Low priority, as above. -/
+instance (priority := low) {α : Type} {P : α → Prop} [EnumFor α P] : EnumSizedSuchThat α P where
+  enumSizedST size := fun leafSize =>
+    Specimen.toEnumeratorEntries
+      (EnumFor.enum (P := P) (G := ExceptT Specimen.Exhaustion Specimen.Finite) size leafSize).run
+
+/-- A Basalt unconstrained generator is one of Specimen's enumerators, read at `Finite`: the values up
+to the size, listed lazily once the reading is computed (for an unconstrained `Nat`, in time linear in
+the size). A derived checker draws an unconstrained value this way. Only for a
+`Basalt.SizeBounded` instance, whose reading is defined at every size: an undefined reading would
+have to be listed as no values, which a checker reads as none existing. Low priority, as above. -/
+instance (priority := low) [Basalt.ArbitrarySized α] [Basalt.SizeBounded α] : Enum α where
+  enum size :=
+    match Basalt.ArbitrarySized.arbitrarySized (G := Specimen.Finite) size with
+    | .mk n index => Specimen.Finite.lazyValues n index 0
+    -- Not reached for a `SizeBounded` instance.
+    | .undef => .lnil
 
 /-! ## Leaf instances for equality constraints
 
@@ -69,17 +182,29 @@ path needs the same, or any relation with a determined output fails to resolve a
 /-- An output determined by a right-hand equality is produced directly. Named, so a proof about a
 derived generator that delegated to it can unfold it. -/
 instance instBacktrackGenForEqRight {α : Type} {val : α} : BacktrackGenFor α (fun x => x = val) where
-  gen _ := pure val
+  gen _ _ := pure val
 
 /-- As above, for `val = x`. Both orientations occur: the deriver does not normalise the direction of
 an equality premise. -/
 instance instBacktrackGenForEqLeft {α : Type} {val : α} : BacktrackGenFor α (fun x => val = x) where
-  gen _ := pure val
+  gen _ _ := pure val
+
+instance instEnumForEqRight {α : Type} {val : α} : EnumFor α (fun x => x = val) where
+  enum _ _ := pure val
+
+instance instEnumForEqLeft {α : Type} {val : α} : EnumFor α (fun x => val = x) where
+  enum _ _ := pure val
 
 /-- A pair constrained to be equal: generate one value and duplicate it. The counterpart of Specimen's
 `ArbitrarySizedSuchThat (α × α) (fun (l, r) => l = r)`. -/
-instance instBacktrackGenForEqPair {α : Type} [Basalt.Arbitrary α] :
+instance instBacktrackGenForEqPair {α : Type} [Basalt.ArbitrarySized α] :
     BacktrackGenFor (α × α) (fun (l, r) => l = r) where
-  gen _ := do
-    let a ← Basalt.Arbitrary.arbitrary
+  gen _ leafSize := do
+    let a ← Basalt.ArbitrarySized.arbitrarySized leafSize
+    pure (a, a)
+
+instance instEnumForEqPair {α : Type} [Basalt.ArbitrarySized α] :
+    EnumFor (α × α) (fun (l, r) => l = r) where
+  enum _ leafSize := do
+    let a ← Basalt.ArbitrarySized.arbitrarySized leafSize
     pure (a, a)

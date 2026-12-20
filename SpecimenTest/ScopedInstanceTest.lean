@@ -4,6 +4,7 @@ import Specimen.ArbitrarySizedSuchThat
 import Specimen.DeriveConstrainedProducer
 import SpecimenTest.CommonDefinitions.BinaryTree
 import SpecimenTest.DeriveDecOpt.DeriveBSTChecker
+import Specimen.Basalt
 
 /-! Test: scoped and local instance visibility for `derive_mutual`.
     Demonstrates that the same relation can be derived with different strategies
@@ -11,10 +12,10 @@ import SpecimenTest.DeriveDecOpt.DeriveBSTChecker
 
 open Plausible
 
-deriving instance Arbitrary for BinaryTree
-
 namespace Strategy.A
 
+-- No warnings: the `≤` premises have a non-inductive head, which needs no schedule.
+#guard_msgs(warning, drop info) in
 set_option specimen.autoDeriveDeps true in
 scoped derive_mutual
   (fun (lo hi : Nat) => ∃ (t : BinaryTree), BST lo hi t)
@@ -23,6 +24,8 @@ end Strategy.A
 
 namespace Strategy.B
 
+-- No warnings: the `≤` premises have a non-inductive head, which needs no schedule.
+#guard_msgs(warning, drop info) in
 set_option specimen.autoDeriveDeps true in
 scoped derive_mutual
   (fun (lo hi : Nat) => ∃ (t : BinaryTree), BST lo hi t)

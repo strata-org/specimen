@@ -94,52 +94,65 @@ deriving instance Arbitrary for BBCmd
 /-! ### The same producers for the Basalt path
 
 Under `specimen.emitBasalt` the derived generators look sub-producers up through `BacktrackGenFor` and
-unconstrained values through `Basalt.ArbitraryFueled`, so each hand-written instance above needs a
+unconstrained values through `Basalt.ArbitrarySized`, so each hand-written instance above needs a
 twin. Flag off, the instances above win (the bridge from `BacktrackGenFor` is low priority), so the
 Plausible path still exercises them. -/
 
 /-- The nine-letter pool, for the Basalt path. Basalt's own `Arbitrary String` draws random printable
 ASCII, so keys would almost never collide. -/
-local instance instBoundedBufferBasaltArbitraryString : Basalt.ArbitraryFueled String where
-  arbitraryFueled _ := do
+local instance instBoundedBufferBasaltArbitraryString : Basalt.ArbitrarySized String where
+  arbitrarySized _ := do
     let i ← chooseNat 0 8
     pure (["A", "B", "C", "D", "E", "F", "G", "H", "I"].getD i "A")
 
 instance (c : Nat) : BacktrackGenFor (List String) (fun s => WithinCapacity s c) where
-  gen _ := do
+  gen _ _ := do
     let n ← chooseNat 0 c
     (List.range n).mapM fun _ =>
-      Basalt.ArbitraryFueled.arbitraryFueled (α := String) 0
+      Basalt.ArbitrarySized.arbitrarySized (α := String) 0
 
 /-- `atLeast`, for the Basalt path. -/
 instance atLeastBasalt (n : Nat) : BacktrackGenFor Nat (fun b => n ≤ b) where
-  gen size := do
+  gen size _ := do
     let slack ← chooseNat 0 size
     pure (n + slack)
 
-deriving instance Basalt.ArbitraryFueled for BBCmd
+deriving instance Basalt.ArbitrarySized for BBCmd
 
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(warning, drop info) in
 derive_mutual
   (fun i => ∃ t s, SafeBBTrace i t s),
   (fun s => ∃ t i, SafeBBTrace i t s)
 
 -- The backward generator (fun s => ∃ t i, SafeBBTrace i t s) is poor quality:
 -- it relies on guess-and-check for GetOp and PutOp (randomly generating lists
--- and hoping they satisfy WithinCapacity), so in practice it only produces
+-- and hoping they satisfy WithinCapacity), so in practice it mostly produces
 -- SizeOp operations. When the target final state is already at capacity, GetOp
 -- and PutOp both require generating valid pre-states that the scheduler can't
--- efficiently construct.
-def backwardOnlySizeOps : IO Unit := do
+-- efficiently construct. It is not *only* SizeOps: an occasional draw has a PutOp (CI saw one under
+-- `specimen.emitBasalt`). So the test asserts what holds: some draws succeed, and at least 90% of the
+-- traces drawn are all SizeOps. The draws come from one seeded stream, so the count is the same at
+-- every build.
+def backwardOnlySizeOps (seed : Nat := 20260909) : IO Unit := do
+  let mut g := mkStdGen seed
+  let mut drawn := 0
+  let mut onlySize := 0
   for i in List.range 100 do
-    let (_, trace) ← Gen.run
+    let (r, g') := Gen.runFrom
       (ArbitrarySizedSuchThat.arbitrarySizedST
-        (fun (s, t) => SafeBBTrace s t (["A", "B", "C"], 3)) 10) (i + 5)
-    let allSize := trace.all fun
-      | (.Size, _) => true
-      | _ => false
-    if !allSize then
-      throw <| IO.userError s!"Expected only SizeOp in backward trace, got: {repr trace}"
+        (fun (s, t) => SafeBBTrace s t (["A", "B", "C"], 3)) 10) (i + 5) g
+    g := g'
+    let .ok (_, trace) := r | continue
+    drawn := drawn + 1
+    if trace.all fun
+        | (.Size, _) => true
+        | _ => false then
+      onlySize := onlySize + 1
+  -- a draw that fails is skipped, so without this a generator that never succeeded would pass
+  if drawn == 0 then
+    throw <| IO.userError "No backward trace was drawn, so nothing was checked"
+  if onlySize * 10 < drawn * 9 then
+    throw <| IO.userError s!"Expected at least 90% of backward traces to be all SizeOps, got {onlySize} of {drawn}"
 
 #guard_msgs in
 #eval backwardOnlySizeOps
@@ -169,7 +182,7 @@ inductive EveryBBTrace : BB -> BBTrace -> BB -> Prop where
     EveryBBTrace s' ps s'' ->
     EveryBBTrace s ((cmd, res)::ps) s''
 
-#guard_msgs(drop info, drop warning) in
+#guard_msgs(warning, drop info) in
 derive_mutual
   generator (fun i => ∃ t s, EveryBBTrace i t s)
 

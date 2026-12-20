@@ -23,7 +23,7 @@ instance : ArbitrarySizedSuchThat (Nat × Nat) (fun (a, b) => Sums a b n) where
 
 -- The same producer for `specimen.emitBasalt`, which looks producers up through `BacktrackGenFor`.
 instance : BacktrackGenFor (Nat × Nat) (fun (a, b) => Sums a b n) where
-  gen _ := do
+  gen _ _ := do
     let a ← chooseNat 0 n
     pure (a, n - a)
 
@@ -35,7 +35,7 @@ structure NatPair where
 inductive HasSum10 : NatPair → Prop where
   | mk : Sums x y 10 → HasSum10 ⟨x, y⟩
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 set_option specimen.autoDeriveDeps true in
 set_option specimen.multiOutput true in
 derive_mutual (∃ (self : _), HasSum10 self)

@@ -7,12 +7,31 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+# The jobs only read the repository.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       # uses lean standard action with all default input values
+      - uses: leanprover/lean-action@v1
+        with:
+          lint: "false"
+          test: "true"
+
+  build-basalt:
+    # The library and its tests with `specimen.emitBasalt` on. Library-wide, as lakefile.toml says: a
+    # module compiled with the flag off cannot serve one compiled with it on.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Turn specimen.emitBasalt on library-wide
+        run: |
+          sed -i 's/^# leanOptions = { weak.specimen.emitBasalt = true }/leanOptions = { weak.specimen.emitBasalt = true }/' lakefile.toml
+          grep -q '^leanOptions = { weak.specimen.emitBasalt = true }' lakefile.toml
       - uses: leanprover/lean-action@v1
         with:
           lint: "false"

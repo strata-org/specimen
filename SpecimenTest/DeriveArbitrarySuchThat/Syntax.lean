@@ -18,7 +18,7 @@ end Foo
 
 --
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator (∃ (b: Foo.Bar), Foo.Baz b)
 
 
@@ -26,22 +26,15 @@ section
 
 open Foo
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator (∃ (b: Bar), Baz b)
 
 
 inductive Baz' : Bar → Bar → Prop where
 | isBar2 : Baz' .bar .bar
 
-/-- error: Redundant alternative: Any expression matching
-  _
-will match one of the preceding alternatives
----
-error: Redundant alternative: Any expression matching
-  _
-will match one of the preceding alternatives
--/
-#guard_msgs(error, drop info) in
+-- `Bar` has one constructor, so matching the input against `.bar` cannot fail and emits no failure arm.
+#guard_msgs(warning, drop info) in
 derive_generator (fun a => ∃ b, Baz' a b)
 
 end

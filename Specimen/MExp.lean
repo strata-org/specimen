@@ -28,6 +28,9 @@ inductive MonadSort
   | Enumerator
   | OptionTEnumerator
   | Checker
+  /-- Under `specimen.emitBasalt`, a checker's question to an enumeration: a function of the
+      continuation (`Specimen.CheckerSearch`, `Specimen.CheckerSearchAll`, `Specimen.searchWorker`). -/
+  | CheckerSearch
   deriving Repr, BEq
 
 /-- Determines whether a `MonadSort` corresponds to a monad
@@ -122,9 +125,9 @@ def arbitrarySizedST (prop : MExp) (fuel : MExp) : MExp :=
 /-- `MExp` representation of `BacktrackGenFor.gen`, the Basalt-general counterpart of
     `arbitrarySizedST`.
 
-    Six more holes than `arbitrarySizedST` because the field is
+    Seven more holes than `arbitrarySizedST`, and the leaf size, because the field is
     `{α} → (P) → [inst] → {G} → [Gen G] → [Fail G] → [FailWith _ G] → [Backtrack G] →
-    [MonoBacktrack G] → Nat → G α`:
+    [MonoBacktrack G] → [Pick G] → (size leafSize : Nat) → G α`, the leaf size always `initSize`:
     under `@` every binder must be supplied, so `G` gets a hole solved by unification against the
     expected type, and its instances get holes solved by instance synthesis.
 
@@ -132,7 +135,13 @@ def arbitrarySizedST (prop : MExp) (fuel : MExp) : MExp :=
     Specimen's own modules to import Basalt. -/
 def backtrackGenForCall (prop : MExp) (fuel : MExp) : MExp :=
   .MApp .allExplicit (.MConst (Name.mkStr2 "BacktrackGenFor" "gen"))
-    [.MHole, prop, .MHole, .MHole, .MHole, .MHole, .MHole, .MHole, .MHole, fuel]
+    [.MHole, prop, .MHole, .MHole, .MHole, .MHole, .MHole, .MHole, .MHole, .MHole, fuel, .MId `initSize]
+
+/-- `MExp` representation of `EnumFor.enum`, the enumerator counterpart of `backtrackGenForCall`, with the
+    same binders. -/
+def enumForCall (prop : MExp) (fuel : MExp) : MExp :=
+  .MApp .allExplicit (.MConst (Name.mkStr2 "EnumFor" "enum"))
+    [.MHole, prop, .MHole, .MHole, .MHole, .MHole, .MHole, .MHole, .MHole, .MHole, fuel, .MId `initSize]
 
 /-- `ok x` is an `MExp` representing `Except.ok x`. -/
 def ok (x : MExp) : MExp :=
@@ -197,7 +206,9 @@ private def soleCtor (env : Environment) (c : Name) : Bool :=
     nullary constructors as `UnknownPattern` too) is irrefutable only if it is its type's sole constructor. -/
 partial def irrefutableErased (env : Environment) : Pattern → Bool
   | .UnknownPattern u => !env.isConstructor u || soleCtor env u
-  | .CtorPattern c args => soleCtor env c && args.all (irrefutableErased env)
+  -- A head that is not a constructor is a type argument (`Nat` in `@Prod.mk Nat Nat a b`), matched by
+  -- every value of its position.
+  | .CtorPattern c args => !env.isConstructor c || (soleCtor env c && args.all (irrefutableErased env))
   | .LitPattern _ => false
 
 /-- `p` as a pattern term with every variable replaced by a `_` **hole**. (`mkIdent `_` would be a
@@ -322,29 +333,26 @@ def unconstrainedProducer (prodSort : ProducerSort) (ty : TSyntax `term)
   -- Plausible's `Arbitrary` (fixed at `Plausible.Gen`) cannot be used — it type-errors inside a
   -- Basalt-targeted body.
   --
-  -- `Basalt.ArbitraryFueled` rather than `Basalt.Arbitrary`, for two reasons. Basalt's `Gen` has no
-  -- ambient size parameter and hence no `sized`, so there is no `ArbitraryFueled → Arbitrary`
-  -- instance to fall back on and a derived datatype only ever has the fueled form. And an
-  -- unconstrained generator for a *recursive* datatype ought to be bounded anyway: `initSize` is the
-  -- right budget, being the allocation meant for independent dependencies.
+  -- `Basalt.ArbitrarySized` rather than `Basalt.Arbitrary`: Basalt's `Gen` has no ambient size, so the
+  -- size Plausible's leaves read from it is passed instead, as the leaf size `initSize`, and a derived
+  -- datatype only ever has the sized form. Generators and enumerators draw through the same class.
   let useBasalt := (Lean.Option.get (← getOptions) specimen.emitBasalt)
-    && prodSort matches .Generator
   let typeClassName :=
-    if useBasalt then Name.mkStr2 "Basalt" "ArbitraryFueled"
-    else match prodSort with
-    | .Enumerator => ``Enum
-    | .Generator => ``Arbitrary
+    match useBasalt, prodSort with
+    | true, _ => Name.mkStr2 "Basalt" "ArbitrarySized"
+    | false, .Enumerator => ``Enum
+    | false, .Generator => ``Arbitrary
   let typeClassInstance ← `( $(Lean.mkIdent typeClassName) $ty:term )
 
   -- Add the `typeClassInstance` for the unconstrained producer to the state,
   -- then obtain the `MExp` representing the unconstrained producer
   StateT.modifyGet $ fun instances =>
     let producerMExp :=
-      if useBasalt then
-        .MApp .allowImplicit (.MConst (Name.mkStr3 "Basalt" "ArbitraryFueled" "arbitraryFueled")) [fuel]
-      else match prodSort with
-      | .Enumerator => .MConst ``Enum.enum
-      | .Generator => .MConst ``Arbitrary.arbitrary
+      match useBasalt, prodSort with
+      | true, _ =>
+        .MApp .allowImplicit (.MConst (Name.mkStr3 "Basalt" "ArbitrarySized" "arbitrarySized")) [fuel]
+      | false, .Enumerator => .MConst ``Enum.enum
+      | false, .Generator => .MConst ``Arbitrary.arbitrary
     (producerMExp, instances.push typeClassInstance)
 
 mutual
@@ -386,7 +394,7 @@ mutual
       -- Under Basalt one is a refutation (`Fail`) and the other a labelled failure (`FailWith`).
       do
       let useBasalt := (Lean.Option.get (← getOptions) specimen.emitBasalt)
-        && deriveSort matches .Generator
+        && (deriveSort matches .Generator || deriveSort matches .Enumerator)
       if useBasalt then
         match mexp with
         | .MOutOfFuel => `($backtrackGenExhaustFn)
@@ -398,6 +406,9 @@ mutual
       | .Checker => `($(mkIdent ``Except.ok) $(mkIdent ``false))
     | .MRet e => do
       let e' ← mexpToTSyntax e deriveSort
+      if Lean.Option.get (← getOptions) specimen.plainBinds then
+        `($(mkIdent ``Pure.pure) $e')
+      else
       `(return $e')
     | .MBind monadSort m vars k => do
       -- Compile the monadic expression `m` and the continuation `k` to `TSyntax term`s
@@ -416,6 +427,9 @@ mutual
           else
             mkTuple vars
         -- If we have a producer, we can just produce a monadic bind
+        if Lean.Option.get (← getOptions) specimen.plainBinds then
+          `($(mkIdent ``Bind.bind) $m1:term (fun $compiledArgs:term => $k1:term))
+        else
         `(do let $compiledArgs:term ← $m1:term ; $k1:term)
       | .Generator, .Checker
       | .Enumerator, .Checker => do
@@ -424,7 +438,7 @@ mutual
         -- match on its result
         let trueCase ← `(Term.matchAltExpr| | $(mkIdent ``Except.ok) $(mkIdent ``true) => $k1)
         let useBasalt := (Lean.Option.get (← getOptions) specimen.emitBasalt)
-          && deriveSort matches .Generator
+          && (deriveSort matches .Generator || deriveSort matches .Enumerator)
         -- `DecOpt` is three-valued, and the two failures mean different things: `ok false` is a
         -- definite "this constructor does not apply", `error` only says the checker ran out of budget.
         --
@@ -461,6 +475,13 @@ mutual
         else
           -- For checkers, we can just invoke `DecOpt.andOptList`
           `($andOptListFn [$m1:term, $k1:term])
+      | .Checker, .CheckerSearch => do
+          let args ←
+            if vars.isEmpty then
+              throwError m!"empty list of vars supplied to MBind, deriveSort = {repr deriveSort}, monadSort = {repr monadSort}, m1 = {m1}, k1 = {k1}"
+            else
+              mkTuple vars
+          `($m1:term (fun $args:term => $k1:term))
       | .Checker, .Enumerator
       | .Checker, .OptionTEnumerator => do
           -- If there are multiple variables that are bound to the result
@@ -510,15 +531,16 @@ mutual
       let typedArgs := List.zip args argTyExprs
       let argsTuple ← mkTuple typedArgs
       let propBody ← delabMexpAsExpr prop
-      -- Under Basalt a constrained sub-producer is looked up through `BacktrackGenFor` rather than
-      -- `ArbitrarySizedSuchThat`, both for the recorded instance constraint and for the call.
+      -- Under Basalt a constrained sub-producer is looked up through `BacktrackGenFor` (`EnumFor`)
+      -- rather than `ArbitrarySizedSuchThat` (`EnumSizedSuchThat`), both for the recorded instance
+      -- constraint and for the call.
       let useBasalt := (Lean.Option.get (← getOptions) specimen.emitBasalt)
-        && prodSort matches .Generator
       let typeClassName :=
-        if useBasalt then Name.mkStr1 "BacktrackGenFor"
-        else match prodSort with
-        | .Enumerator => ``EnumSizedSuchThat
-        | .Generator => ``ArbitrarySizedSuchThat
+        match useBasalt, prodSort with
+        | true, .Generator => Name.mkStr1 "BacktrackGenFor"
+        | true, .Enumerator => Name.mkStr1 "EnumFor"
+        | false, .Enumerator => ``EnumSizedSuchThat
+        | false, .Generator => ``ArbitrarySizedSuchThat
       let typeClassInstance ← `($(mkIdent typeClassName) `_ (fun $argsTuple:term => $propBody))
 
       -- Add the `typeClassInstance` for the constrained producer to the state,
@@ -526,10 +548,11 @@ mutual
       StateT.modifyGet $ fun instances =>
         let producerWithArgs := MExp.MFun typedArgs prop
         let producerMExp :=
-          if useBasalt then backtrackGenForCall producerWithArgs fuel
-          else match prodSort with
-          | .Enumerator => enumSizedST producerWithArgs fuel
-          | .Generator => arbitrarySizedST producerWithArgs fuel
+          match useBasalt, prodSort with
+          | true, .Generator => backtrackGenForCall producerWithArgs fuel
+          | true, .Enumerator => enumForCall producerWithArgs fuel
+          | false, .Enumerator => enumSizedST producerWithArgs fuel
+          | false, .Generator => arbitrarySizedST producerWithArgs fuel
         (producerMExp, instances.push typeClassInstance)
 
 end
@@ -550,7 +573,8 @@ private def nameAndConstructorExprToTypedVar (v : Name × Option ConstructorExpr
       supplied to the generator/enumerator/checker we're deriving
 -/
 
-def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (outputType : Expr) (fuelPrimeName : Name) (sizeExpr : MExp) (targetInductive : Name) : CompileScheduleM MExp :=
+def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (outputType : Expr) (fuelPrimeName : Name) (sizeExpr : MExp) (targetInductive : Name)
+    (basaltWorkers : Bool := false) : CompileScheduleM MExp :=
   match step with
   | .Unconstrained v src prodSort => do
     let monadSort := prodSortToMonadSort prodSort
@@ -559,6 +583,10 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
       let ty ← hypothesisExprToTSyntaxTerm hyp
       let tyExpr := ToExpr.toExpr hyp
       let producer ← unconstrainedProducer prodSort ty defFuel
+      if basaltWorkers && prodSort matches .Enumerator then
+        let search := .MApp .allExplicit (.MConst (Name.mkStr3 "Specimen" "CheckerSearchAll" "search"))
+          [hypothesisExprToMExp hyp, .MHole, defFuel]
+        return .MBind .CheckerSearch search [⟨v,tyExpr⟩] k
       pure $ .MBind monadSort producer [⟨v,tyExpr⟩] k
     | Source.Rec f args | Source.MutRec f args =>
       pure $ .MBind monadSort (recCall f fuelPrimeName sizeExpr args) [⟨v, outputType⟩] k
@@ -575,9 +603,22 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
       -- independent dependencies.
       let fuel := if hypExpr.1 == targetInductive then sizeExpr else defFuel
       let producer ← constrainedProducer ps varsTys (hypothesisExprToMExp hypExpr) fuel
+      if basaltWorkers && ps matches .Enumerator then
+        let (args, argTys) := List.unzip varsTys
+        let typedArgs := List.zip args (argTys.map (Option.map ToExpr.toExpr))
+        let search := .MApp .allExplicit (.MConst (Name.mkStr3 "Specimen" "CheckerSearch" "search"))
+          [.MHole, .MFun typedArgs (hypothesisExprToMExp hypExpr), .MHole, fuel, defFuel]
+        return .MBind .CheckerSearch search typedVars k
       pure $ .MBind monadSort producer typedVars k
     | Source.Rec f args | Source.MutRec f args =>
-      pure $ .MBind monadSort (recCall f fuelPrimeName sizeExpr args) typedVars k
+      let call := recCall f fuelPrimeName sizeExpr args
+      -- A checker calling an enumerator of its own block reaches the worker directly rather than
+      -- through `CheckerSearch`; under Basalt the worker is polymorphic in its monad, so it is run as a
+      -- search rather than instantiated at the checker's.
+      if basaltWorkers && ps matches .Enumerator then
+        let search := .MApp .allowImplicit (.MConst (Name.mkStr2 "Specimen" "searchWorker")) [call]
+        return .MBind .CheckerSearch search typedVars k
+      pure $ .MBind monadSort call typedVars k
   | .Check src polarity =>
 
     let checker :=
@@ -598,8 +639,13 @@ def scheduleStepToMExp (step : ScheduleStep) (defFuel : MExp) (k : MExp) (output
       else .MApp .allowImplicit (.MConst ``DecOpt.negOpt) [checker]
 
     pure $ .MBind .Checker checker [] k
-  | .Match explicit scrutinee pattern =>
-    pure $ .MMatch explicit (.MId scrutinee) [(pattern, k), (wildCardPattern, .MFail)]
+  | .Match explicit scrutinee pattern => do
+    -- A pattern that matches every value (only sole constructors, as in a one-constructor structure)
+    -- gets no failure arm: Lean rejects `| _ => …` after it as redundant.
+    if irrefutableErased (← getEnv) pattern then
+      pure $ .MMatch explicit (.MId scrutinee) [(pattern, k)]
+    else
+      pure $ .MMatch explicit (.MId scrutinee) [(pattern, k), (wildCardPattern, .MFail)]
 
 /-- The steps of a recursive constructor's schedule that decide whether its conclusion applies to the
     inputs: its leading input matches, and the checks on inputs alone that follow them (a non-linear
@@ -621,13 +667,16 @@ def truncationToMExp (steps : List ScheduleStep) (defFuel : MExp) (recType : Exp
       (.MLit (.natVal 0)) targetInductive)
     (.MConst (Name.mkStr2 "Specimen" "truncated")) (conclusionSteps steps)
 
+
+
+
 /-- Converts a `Schedule` (a list of `ScheduleStep`s along with a `ScheduleSort`,
     which acts as the conclusion of the schedule) to an `MExp`.
     - `mfuel` and `defFuel` are auxiliary `MExp`s representing the fuel
       for the function we are deriving (these correspond to `size` and `initSize`
       in the QuickChick code for the derived functions)
     - `targetInductive` is the inductive we're generating for (used to detect same-type deps) -/
-def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recType : Expr) (fuelPrimeName : Name := `fuel') (sizePrimeName : Name := `size') (targetInductive : Name := `_unknown) : CompileScheduleM MExp :=
+def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recType : Expr) (fuelPrimeName : Name := `fuel') (sizePrimeName : Name := `size') (targetInductive : Name := `_unknown) : CompileScheduleM MExp := do
   let (scheduleSteps, scheduleSort) := schedule
   -- Compute the size expression: split budget across all size-consuming calls
   -- (self-recursive, mutual, and non-recursive calls to the same inductive)
@@ -635,6 +684,23 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   let sizeExpr : MExp :=
     if numSizeCalls ≤ 1 then .MId sizePrimeName
     else .MApp .allExplicit (.MConst ``Nat.div) [.MId sizePrimeName, .MLit (.natVal numSizeCalls)]
+  -- Under a budget, a generator's size-consuming calls each take their part of a drawn split.
+  let budget := numSizeCalls ≥ 2 && Lean.Option.get (← getOptions) specimen.emitBasalt &&
+    Lean.Option.get (← getOptions) specimen.sizeSplit &&
+    scheduleSort matches .ProducerSchedule .Generator _
+  let partsName := `__sizes
+  let isSizeConsuming : ScheduleStep → Bool := fun step =>
+    Schedules.countSizeConsumingCalls targetInductive [step] == 1
+  let stepSizes : List MExp := Id.run do
+    let mut i := 0
+    let mut out := #[]
+    for step in scheduleSteps do
+      if budget && isSizeConsuming step then
+        out := out.push (.MApp .allExplicit (.MConst (Name.mkStr3 "Specimen" "SizeSplit" "sizeAt"))
+          [.MId partsName, .MLit (.natVal i)])
+        i := i + 1
+      else out := out.push sizeExpr
+    return out.toList
   -- Determine the *epilogue* of the schedule (i.e. what happens after we
   -- have finished executing all the `scheduleStep`s)
   let epilogue :=
@@ -660,5 +726,54 @@ def scheduleToMExp (schedule : Schedule) (mfuel : MExp) (defFuel : MExp) (recTyp
   -- Fold over the `scheduleSteps` and convert each of them to a functional `MExp`
   -- Note that the fold composes the `MExp`, and we use `foldr` since
   -- we want the `epilogue` to be the base-case of the fold
-  List.foldrM (fun step acc => scheduleStepToMExp step defFuel acc recType fuelPrimeName sizeExpr targetInductive)
-    epilogue scheduleSteps
+  let basalt := Lean.Option.get (← getOptions) specimen.emitBasalt
+  -- Each call's floor, where the relation has a floor function (`specimen.splitFloors`): the function
+  -- at the call's inputs, which the steps before the split have fixed.
+  let floorFn? : Option Name := ((Lean.Option.get (← getOptions) specimen.splitFloors).splitOn ",").findSome? fun e =>
+    match e.splitOn ":" with
+    | [r, f] => if r.trimAscii.toString == targetInductive.toString then some f.trimAscii.toString.toName
+                else none
+    | _ => none
+  -- A floor can only read what is in scope when the split is drawn: not what a later step binds.
+  let firstSized := scheduleSteps.findIdx? isSizeConsuming
+  let boundBy : ScheduleStep → List Name := fun
+    | .Match _ _ p => patternVars p
+    | .Unconstrained v _ _ => [v]
+    | .SuchThat vs _ _ => vs.map (·.1)
+    | _ => []
+  let boundLater : List Name := match firstSized with
+    | some i => (scheduleSteps.drop i).flatMap boundBy
+    | none => []
+  let inScope (args : List ConstructorExpr) : Bool :=
+    args.all fun a => (Schedules.varsInConstructorExpr a).all (!boundLater.contains ·)
+  let callFloor : ScheduleStep → MExp := fun step =>
+    match floorFn?, step with
+    | some fn, .Unconstrained _ (.Rec _ args) _ | some fn, .SuchThat _ (.Rec _ args) _ =>
+      if inScope args then .MApp .allExplicit (.MConst fn) (args.map (constructorExprToMExp .allExplicit))
+      else .MLit (.natVal 0)
+    | _, _ => .MLit (.natVal 0)
+  let uniformFloor := Lean.Option.get (← getOptions) specimen.splitFloor
+  let anyFloor := floorFn?.isSome
+  let split : MExp :=
+    if anyFloor then
+      let floors := (scheduleSteps.filter isSizeConsuming).map callFloor
+      let lst := floors.foldr (fun x acc => .MApp .allowImplicit (.MConst ``List.cons) [x, acc])
+        (.MConst ``List.nil)
+      .MApp .allowImplicit (.MConst (Name.mkStr3 "Specimen" "SizeSplit" "draw")) [lst, .MId sizePrimeName]
+    else
+      .MApp .allowImplicit (.MConst (Name.mkStr3 "Specimen" "SizeSplit" "drawEven"))
+        [.MLit (.natVal numSizeCalls), .MLit (.natVal uniformFloor), .MId sizePrimeName]
+  -- The split is drawn just before the first call it sizes, once the steps before it have fixed what
+  -- the floors read.
+  let steps (basaltWorkers : Bool) := do
+    List.foldrM (fun ((step, sz), i) acc => do
+      let m ← scheduleStepToMExp step defFuel acc recType fuelPrimeName sz targetInductive basaltWorkers
+      if budget && firstSized == some i then
+        return .MBind .Gen split [⟨partsName, some (mkApp (mkConst ``List [0]) (mkConst ``Nat))⟩] m
+      return m) epilogue (scheduleSteps.zip stepSizes).zipIdx
+  -- A checker stays on `DecOpt` and reads its premises' enumerators through Specimen's own classes,
+  -- which `Specimen.BasaltBridge` serves from the Basalt ones; only its calls into its own block's
+  -- enumerators, which are Basalt workers, need adapting.
+  match scheduleSort with
+  | .CheckerSchedule => withOptions (·.setBool `specimen.emitBasalt false) (steps basalt)
+  | _ => steps false

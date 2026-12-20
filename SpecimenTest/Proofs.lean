@@ -7,6 +7,8 @@
 import Specimen.Correctness.GenInterpSPMF
 import Specimen.Correctness.LeafSPMF
 import Specimen.Correctness.EvGenSPMF
+-- Expectations over a generator's successes at `SGen`
+import Specimen.Correctness.GenExpectSPMF
 -- The derived STLC producers proved sound and complete, directly against the emitted code
 -- (each runs its own `derive_mutual`, namespaced so flag-on builds cannot collide)
 import SpecimenTest.Correctness.StlcMeasures
@@ -23,3 +25,20 @@ import Specimen.Enum.Laws
 import SpecimenTest.Correctness.EnumLaws
 import SpecimenTest.Correctness.EnumBacktrackingTest
 import SpecimenTest.Correctness.DerivedEnumLaw
+import SpecimenTest.Correctness.DerivedSearchLaw
+
+-- Size as the measure, for two generators in the emitted shape; and the opt-in soundness leaf
+import Specimen.Correctness.SizeMeasureExamples
+import Specimen.Correctness.WalkSGenSelf
+-- Proofs derive_mutual emits (`specimen.emitSound`): the commands' tests
+import SpecimenTest.Correctness.CheckNegTest
+import SpecimenTest.Correctness.CheckSearchTest
+import SpecimenTest.Correctness.CheckSoundTest
+import SpecimenTest.Correctness.EmitSoundTest
+import SpecimenTest.Correctness.EmitSoundUnprovedTest
+import SpecimenTest.Correctness.DeferSound.ReplayAgain
+import SpecimenTest.Correctness.SearchFindsTest
+import SpecimenTest.Correctness.SearchPolyTest
+import SpecimenTest.Correctness.SizeSplitTest
+import SpecimenTest.Correctness.SoundDecideTest
+import SpecimenTest.Correctness.SoundPolyTest

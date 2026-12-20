@@ -3,7 +3,7 @@ import Specimen.DecOpt
 import Plausible.Arbitrary
 import Specimen.ArbitrarySizedSuchThat
 import SpecimenTest.DeriveArbitrary.DeriveSTLCTermTypeGenerators
--- `Basalt.ArbitraryFueled type`/`term`, which the generator needs under `specimen.emitBasalt` for the
+-- `Basalt.ArbitrarySized type`/`term`, which the generator needs under `specimen.emitBasalt` for the
 -- unconstrained fields of `term`.
 import SpecimenTest.CommonDefinitions.STLCBasaltGenerators
 import SpecimenTest.DeriveDecOpt.DeriveSTLCChecker
@@ -20,18 +20,18 @@ set_option guard_msgs.diff true
 set_option specimen.autoDeriveDeps true
 set_option specimen.multiOutput true
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_mutual
   (fun G t => ∃ (e : term), typing G e t)
 
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator (fun Γ τ => ∃ (x : Nat), lookup Γ x τ)
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator (fun Γ x => ∃ (τ : type), lookup Γ x τ)
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator (fun G e => ∃ (t : type), typing G e t)
 -- set_option trace.plausible.deriving.results true
 -- Multi-output scheduling asks for a joint `ArbitrarySizedSuchThat (term × type)` for the
@@ -50,7 +50,7 @@ namespace STLCGeneratorTest
 inductive Foo {α} [h : Inhabited α] : α → Prop where
 | foo c : Foo c
 
-#guard_msgs(drop info) in
+#guard_msgs(warning, drop info) in
 derive_generator fun α [Inhabited α] => ∃ c : α, Foo c
 
 end STLCGeneratorTest
