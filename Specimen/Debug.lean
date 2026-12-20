@@ -189,6 +189,13 @@ register_option specimen.emitTotal : Bool := {
   descr := "derive total checkers and enumerators (no fuel, no size) with their laws and Decidable/TotalFor instances, where a termination argument is found"
 }
 
+/-- For Specimen's own tests: the law of each total checker (`W.dec_iff`) gets a proof that fails, as a
+    bug in the emitted proofs would make it, to test that the fallback to the fuelled worker warns. -/
+register_option specimen.testBreakTotalLaw : Bool := {
+  defValue := false
+  descr := "for Specimen's own tests: make the proof of each total checker's law fail"
+}
+
 /-- When true, `derive_mutual` reports which checkers and enumerators got total workers, and why the
     others did not. -/
 register_option specimen.reportTotal : Bool := {
