@@ -1803,7 +1803,7 @@ def instanceExistsFor (key : SpecKey) (plausible : Bool := false) : TermElabM Bo
 partial def deriveBestInductiveSchedule (key : SpecKey)
     (memo : IO.Ref (Std.HashMap SpecKey MemoEntry))
     (scheduleRewriter : List ScheduleStep → List ScheduleStep := id)
-    (refresh : Bool := false) : TermElabM Score := do
+    (refresh : Bool := false) (provisionalInvention : Bool := true) : TermElabM Score := do
   -- 1. Check memo
   let current ← memo.get
   let previousProps ← match current[key]? with
@@ -1902,7 +1902,7 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
           let currentMemo ← memo.get
           let termElabCtx ← readThe Lean.Elab.Term.Context
           let deriveDep : SpecKey → MetaM Unit := fun depKey => do
-            let _ ← (deriveBestInductiveSchedule depKey memo scheduleRewriter).run termElabCtx
+            let _ ← (deriveBestInductiveSchedule depKey memo scheduleRewriter (provisionalInvention := provisionalInvention)).run termElabCtx
           let resultOption ← (UnifyM.runInMetaM
             (getProducerScheduleForInductiveConstructor key.inductiveName ctorName
               freshenedOutputNamesTypesIndices freshenedInputNames freshUnknowns
@@ -1946,7 +1946,7 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
     for dep in deps do
       if dep.kind == .relation || dep.kind == .checker then
         let depKey : SpecKey := { inductiveName := dep.inductiveName, outputIndices := dep.outputIndices, deriveSort := dep.deriveSort }
-        let _ ← deriveBestInductiveSchedule depKey memo scheduleRewriter
+        let _ ← deriveBestInductiveSchedule depKey memo scheduleRewriter (provisionalInvention := provisionalInvention)
     -- 6. Store result
     let endTime ← IO.monoNanosNow
     let elapsed := (endTime - startTime) / 1000
@@ -1964,6 +1964,12 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
       props := previousProps
     }
     memo.modify (·.insert key (.done indSched))
+    -- Callers that use only the search still get the provisional scoring value.
+    if provisionalInvention && !refresh then
+      let m ← memo.get
+      let value ← Specimen.inventsOutput.ofEntry
+        (fun k => pure ⟨Specimen.storedInvention m[k]?⟩) key (some (.done indSched))
+      if value.invents then Specimen.inventsOutput.store memo key value
     -- Store its finiteness for the scorer (`specimen.emitTotal`).
     if Lean.Option.get (← getOptions) specimen.emitTotal &&
         (key.deriveSort == .Checker || key.deriveSort == .Enumerator) then
@@ -2949,7 +2955,7 @@ private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (
       if wasFinite then
         let v ← liftTermElabM <| Specimen.finiteness.ofEntry (Specimen.finiteness.read m) k m[k]?
         if v.finite then continue
-      let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (refresh := true)
+      let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (refresh := true) (provisionalInvention := false)
       rederived := rederived + 1
       let m ← memo.get
       -- Read again: the search stored a value computed with its own entry unknown.
@@ -3006,7 +3012,7 @@ private def stabilizeInventionScores (memo : IO.Ref (Std.HashMap SpecKey MemoEnt
     for (k, entry) in m.toList do
       if let .done s := entry then
         if !s.alreadyExists && (k.deriveSort == .Checker || k.deriveSort == .Enumerator) then
-          let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (refresh := true)
+          let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (refresh := true) (provisionalInvention := false)
     if specimen.emitTotal.get (← getOptions) then finitenessFixpoint memo roots
   logWarning "specimen: output invention scoring did not stabilize in 64 rounds"
 
@@ -3073,7 +3079,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
         -- Recursively derive schedules for all user specs (populates memo with all deps)
         for (indName, outIdxs, _, ds) in specMeta do
           let key : SpecKey := { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds }
-          let _ ← liftTermElabM <| deriveBestInductiveSchedule key memo
+          let _ ← liftTermElabM <| deriveBestInductiveSchedule key memo (provisionalInvention := false)
         -- `specimen.cycleFixpoint`: a cycle's members were chosen against a placeholder for the mode
         -- then in progress, and its root against them; re-derive them all, each reading the others
         -- at their derived scores, until no score changes.
@@ -3090,7 +3096,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
           let mut changed : Array SpecKey := #[]
           for k in keys do
             memo.modify (·.erase k)
-            let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo
+            let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (provisionalInvention := false)
             if fp before[k]? != fp (← memo.get)[k]? then changed := changed.push k
           logInfo m!"specimen.cycleFixpoint: round {round + 1}: {keys.length} re-derived, \
             {changed.size} changed{if changed.isEmpty then "" else s!": {changed.toList.map fun k => s!"{k.inductiveName}{k.outputIndices}"}"}"
