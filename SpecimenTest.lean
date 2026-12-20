@@ -207,6 +207,7 @@ import SpecimenTest.EmitSoundFlagsTest
 -- a finite type larger than `specimen.finiteTypeLimit` is unbounded for a total worker
 import SpecimenTest.FiniteTypeLimitTest
 import SpecimenTest.TotalFallbackClassTest
+import SpecimenTest.InventsOutputTest
 
 -- The correctness development is built from `SpecimenTest.Proofs`: it imports Mathlib, whose
 -- root-level names (`Even`, `BinaryTree`, …) clash with this suite's.
