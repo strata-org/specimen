@@ -562,10 +562,6 @@ structure InductiveSchedule where
   score : Score
   /-- True if this spec already has an instance in the environment (no need to compile) -/
   alreadyExists : Bool := false
-  /-- Whether some rule invents its output instead of deriving it from the inputs (draws it
-      unconstrained, or gets it from a mode that invents it). Searching such a mode from a checker or
-      enumerator is generate-and-test (`fabrication`). -/
-  inventsOutput : Bool := false
   /-- Time taken to derive the full spec (in microseconds, includes dep derivation) -/
   derivationTimeUs : Nat := 0
   /-- Per-constructor stats: (name, time in μs, schedules considered, score) -/
@@ -576,7 +572,8 @@ structure InductiveSchedule where
 
 /-- Result of deriving a schedule, stored in the dependency memo. -/
 inductive MemoEntry
-  | inProgress  -- derivation started, cycle detection
+  /-- A search in progress. A refreshed mode retains its previously settled properties. -/
+  | inProgress (previousProps : List (Name × PropVal))
   | done (indSched : InductiveSchedule)
   | failed (msg : String)
   deriving Repr
@@ -767,7 +764,7 @@ def resetDerivationCaches : IO Unit := do
 /-- Record a read of `key`'s entry; `true` if it is provisional (in progress or cycle-dependent). -/
 def recordMemoRead (memo : Std.HashMap SpecKey MemoEntry) (key : SpecKey) : IO Bool := do
   match memo[key]? with
-  | some .inProgress =>
+  | some (.inProgress _) =>
     if let some d := (← memoInProgressDepth.get)[key]? then
       memoLowestProvisionalRead.modify (min · d)
     return true

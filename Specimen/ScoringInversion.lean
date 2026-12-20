@@ -161,11 +161,8 @@ where inversionAwareStepScorer₀ : StepScorer InversionAwareScore := fun key me
       | .NonRec (indName, _) =>
         let enumKey : SpecKey := { inductiveName := indName, outputIndices := outputIdxs,
                                    deriveSort := .Enumerator }
-        -- Fabricated only if the producer invents the value it is asked for, not when it merely
-        -- searches internally. Another mode of the same relation counts as recursion, like `.Rec`.
         discard <| depBase memo enumKey  -- recorded as a read, for provenance
-        if indName == key.inductiveName then pure 0 else
-        pure (match memo[enumKey]? with | some (.done d) => if d.inventsOutput then 1 else 0 | _ => 0)
+        pure (producingFabrication key enumKey memo)
     return { base := { density := depDensity, fabrication := if isChecker then producingFab else 0,
                        locality := localityOf key src, varDeps := varDeps } }
 
