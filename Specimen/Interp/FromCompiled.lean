@@ -151,6 +151,8 @@ def deriveChoice (root : SpecKey) (pins : PinnedOrders := []) : Elab.Command.Com
   try
     Elab.Command.withScope (fun sc => { sc with opts := sc.opts.set `specimen.multiOutput true }) do
       let _ ← Elab.Command.liftTermElabM (deriveBestInductiveSchedule root memo)
+      -- as `derive_mutual` does, or a checker in a cycle could get another schedule here
+      settleModes memo [root]
     match (← memo.get)[root]? with
     | some (.done ind) =>
       if ind.alreadyExists then

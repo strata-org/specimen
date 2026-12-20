@@ -743,6 +743,11 @@ initialize memoCycleRoots : IO.Ref (Std.HashSet SpecKey) ← IO.mkRef {}
 /-- When set, scorers read every provisional entry optimistically (a bound on completions). -/
 initialize memoBoundMode : IO.Ref Bool ← IO.mkRef false
 
+/-- The output-invention values (`Specimen.inventsOutput`) each mode's scoring read, by the mode whose
+value was read. A value read before that mode was derived, or while it was in progress in a cycle, can
+turn out wrong; the reader is then scored again (`settleModes`). -/
+initialize inventionReads : IO.Ref (Std.HashMap SpecKey (Std.HashMap SpecKey (List Bool))) ← IO.mkRef {}
+
 /-- Forget every derivation's provenance. The refs outlive a command (and the language server's
 re-elaboration), so each fresh memo starts with this: provenance read from another command's memo would
 flag this one's entries provisional, and `cycleFixpoint` would re-derive the other command's keys. -/
@@ -752,6 +757,7 @@ def resetMemoProvenance : IO Unit := do
   memoLowestProvisionalRead.set 1000000000
   memoCycleLow.set {}
   memoCycleRoots.set {}
+  inventionReads.set {}
 
 /-- The folds `precomputeWeight` made so far, by their input (the weight term, names to unfold and
 binders, printed): the same constructor's weight recurs in every mode of its relation. Its key is the
