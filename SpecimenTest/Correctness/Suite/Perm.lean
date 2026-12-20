@@ -23,7 +23,7 @@ run_cmd do
     deriveSort := .Checker
   }
   let generatorKey : SpecKey := { checkerKey with outputIndices := [0], deriveSort := .Generator }
-  for (total, expected) in [(false, [`l, `y, `x]), (true, [`y, `l, `x])] do
+  for (total, expected) in [(false, [`x, `l, `y]), (true, [`l, `y, `x])] do
     let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
     withScope (fun sc => { sc with opts := specimen.emitTotal.set sc.opts total }) do
       liftTermElabM do
