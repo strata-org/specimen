@@ -312,9 +312,9 @@ def factProducerInstances (fact : Name) : MetaM (Array Name) := do
   let some ci := (← getEnv).find? fact | return #[]
   ci.type.getUsedConstants.filterM isProducerInstance
 
-/-- The constants the code of workers `ws` can reach: those their definitions name, through their
-auxiliary definitions (`W.body`, …) and the definitions of the producer instances they call (an
-instance defined by another, whose facts then apply to it). -/
+/-- The constants reachable from workers `ws` through their definitions, worker auxiliaries
+(`W.body`, …), and definitions whose type is a producer class. Following producer-class
+helpers reaches the inner instances whose tagged facts may be needed. -/
 def workersUsedConstants (ws : Array Name) : MetaM NameSet := do
   let env ← getEnv
   let mut seen : NameSet := {}
