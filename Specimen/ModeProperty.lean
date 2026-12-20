@@ -1,5 +1,4 @@
 import Specimen.Debug
-import Specimen.MExp
 import Specimen.Schedules
 import Specimen.SizeChange
 import Specimen.TotalFor
@@ -285,7 +284,7 @@ def inventsOutput : ModeProperty OutputInvention where
       | .Unconstrained n _ _ => invented := invented.insert n
       | .Match _ n p =>
         if invented.contains n then
-          invented := (MExp.patternVars p).foldl (·.insert ·) invented
+          invented := (varsInPattern p).foldl (·.insert ·) invented
       | .SuchThat vs (.NonRec _) _ =>
         if ← (ModeProperty.stepDeps st).anyM (fun k => return (← dep k).invents) then
           invented := vs.foldl (fun acc (n, _) => acc.insert n) invented
