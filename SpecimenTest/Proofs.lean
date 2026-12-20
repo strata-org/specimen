@@ -47,6 +47,7 @@ import SpecimenTest.Correctness.EmitCompleteUnprovedTest
 import SpecimenTest.Correctness.EmitSoundTest
 import SpecimenTest.Correctness.EmitSoundUnprovedTest
 import SpecimenTest.Correctness.DeferSound.ReplayAgain
+import SpecimenTest.Correctness.DeferComplete.ReplayThird
 import SpecimenTest.Correctness.SearchFindsTest
 import SpecimenTest.Correctness.SearchPolyTest
 import SpecimenTest.Correctness.SizeSplitTest

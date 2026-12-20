@@ -83,6 +83,28 @@ def logUnprovedLaw {m : Type → Type} [Monad m] [MonadLog m] [AddMessageContext
     (msg : MessageData) : m Unit := do
   if specimen.warnUnprovedLaws.get (← getOptions) then logWarning msg else logError msg
 
+/-- Run `prove`, the proof of a law that was asked for. If it fails, report the law unproved
+(`logUnprovedLaw`) as `what`, the failure, and the errors the proof logged on the way: a tactic that
+recovers from a leaf it cannot close logs the leaf's goal as an error of its own, which would fail the
+derivation even under `specimen.warnUnprovedLaws`. `onFail` runs before the report. -/
+def provingLaw (what : MessageData) (prove : Elab.Command.CommandElabM Unit)
+    (onFail : Exception → Elab.Command.CommandElabM Unit := fun _ => pure ()) :
+    Elab.Command.CommandElabM Unit := do
+  let before := (← get).messages
+  modify fun s => { s with messages := {} }
+  let failure? ← try prove; pure none catch e => pure (some e)
+  let logged := (← get).messages
+  match failure? with
+  | none => modify fun s => { s with messages := before ++ logged }
+  | some e =>
+    let mut kept := before
+    let mut leaves : Array MessageData := #[]
+    for m in logged.toList do
+      if m.severity == .error then leaves := leaves.push m.data else kept := kept.add m
+    modify fun s => { s with messages := kept }
+    onFail e
+    logUnprovedLaw <| leaves.foldl (fun acc m => m!"{acc}\n{m}") m!"{what}: {e.toMessageData}"
+
 /-- When true, `derive_mutual` reports each derived producer rule's rejection points: the checks,
     matches and required output shapes that can fail on a value the rule drew
     (`Specimen.Rejections`). -/

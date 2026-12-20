@@ -158,7 +158,7 @@ and `ArbitrarySizedHits` for a checker's search over a type). A missing one is r
 the components instead of proving them, and these commands, in files that import the derivation,
 prove them, so that Lake checks the files in parallel. A replay leaves out a worker whose law is already
 declared, so a file that replays after importing one that did declares nothing again
-(`SpecimenTest/Correctness/DeferSound`); a derivation deferred and never replayed has no laws, and nothing
+(`SpecimenTest/Correctness/DeferSound` and `DeferComplete`); a derivation deferred and never replayed has no laws, and nothing
 in a build says so:
 
 - `#specimen_prove_sound`: the soundness proofs.
@@ -181,7 +181,9 @@ values); `specimen_complete_case` turns it on only for a case the plain search d
 derivation that does not need it pays nothing.
 
 A law that is asked for and not proved fails the derivation, unless `specimen.warnUnprovedLaws` makes it a
-warning; `EmitSoundUnprovedTest` and `EmitCompleteUnprovedTest` pin both (and the completeness one, `specimen.admitFailedParts`). The tests are in `SpecimenTest/Correctness/*Test.lean` (one feature each: `EmitSoundTest`, `CompleteOfTest*`,
+warning; either way the message has the goal of the leaf that did not close. Under `specimen.parallelProofs` each
+part is a theorem of its own, whose failure is an error even with `specimen.warnUnprovedLaws`.
+`EmitSoundUnprovedTest` and `EmitCompleteUnprovedTest` pin both (and the completeness one, `specimen.admitFailedParts`). The tests are in `SpecimenTest/Correctness/*Test.lean` (one feature each: `EmitSoundTest`, `CompleteOfTest*`,
 `CheckSearchTest`, `SearchPolyTest`, `SizeSplitTest`, …) and `SpecimenTest/Correctness/Suite`
 (relations derived in several modes with every law proved and audited: search trees, permutations,
 STLC, regular expressions, a key-value store, polymorphic relations, …), all built by the test

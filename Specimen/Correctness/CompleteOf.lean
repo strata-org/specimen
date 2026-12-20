@@ -810,7 +810,9 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
     let enums := (gens.map (·.1)).filter (isEnumWorker env)
     unless enums.isEmpty do
       let t0 ← IO.monoMsNow
-      try
+      provingLaw m!"specimen.emitComplete: the searches of {enums} not proved"
+          (onFail := fun e => do
+            timerLog s!"  searchHits {enums[0]!} FAIL {(← IO.monoMsNow) - t0} ms: {(← e.toMessageData.toString).take 1500}") do
         -- (in parallel even for one worker: proved in line, its `unfold` realizes the worker's
         -- equation, which waits for every declaration still being checked)
         let par := Lean.Option.get (← getOptions) specimen.parallelProofs
@@ -819,12 +821,12 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
         unless parallel do
           liftTermElabM <| proveSearchHits enums
         timerLog s!"  searchHits {enums[0]!} ({enums.size}) ok {(← IO.monoMsNow) - t0} ms"
-      catch e =>
-        timerLog s!"  searchHits {enums[0]!} FAIL {(← IO.monoMsNow) - t0} ms: {(← e.toMessageData.toString).take 1500}"
-        logUnprovedLaw m!"specimen.emitComplete: the searches of {enums} not proved: {e.toMessageData}"
   if gens.size > 1 then
     let t0 ← IO.monoMsNow
-    try
+    provingLaw m!"specimen.emitComplete: the block \
+        {", ".intercalate (gens.toList.map (toString ·.1))} not proved complete"
+        (onFail := fun _ => do
+          timerLog s!"  complete-hook block {gens.size} {gens[0]!.1} FAIL {(← IO.monoMsNow) - t0} ms") do
       let facts ← completedRef.get
       let facts := facts.filter ((← getEnv).contains ·)
       let items := gens.map fun (w, r, is) => (w, r, is.toArray)
@@ -841,15 +843,12 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
       timerLog s!"  cblock {gens[0]!.1} instComplete {(← IO.monoMsNow) - tI} ms"
       for (w, _, _) in gens do completedRef.modify (·.push (w ++ `completeSpec))
       timerLog s!"  complete-hook block {gens.size} {gens[0]!.1} ok {(← IO.monoMsNow) - t0} ms"
-    catch e =>
-      timerLog s!"  complete-hook block {gens.size} {gens[0]!.1} FAIL {(← IO.monoMsNow) - t0} ms"
-      logUnprovedLaw m!"specimen.emitComplete: the block \
-        {", ".intercalate (gens.toList.map (toString ·.1))} not proved complete: {e.toMessageData}"
     return
   let par := Lean.Option.get (← getOptions) specimen.parallelProofs
   for (w, r, is) in gens do
     let t0 ← IO.monoMsNow
-    try
+    provingLaw m!"specimen.emitComplete: {w} not proved complete"
+        (onFail := fun _ => do timerLog s!"  complete-hook {w} FAIL {(← IO.monoMsNow) - t0} ms") do
       let facts ← completedRef.get
       let facts := facts.filter ((← getEnv).contains ·)
       -- a polymorphic worker's statement has instance hypotheses; it is proved in line
@@ -871,9 +870,6 @@ def completeBlock (gens : Array (Name × Name × List Nat)) (phase : CompletePha
       timerLog s!"  complete-hook {w} ok {(← IO.monoMsNow) - t0} ms"
       if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
         logInfo m!"specimen.emitComplete: {w} complete ({(← IO.monoMsNow) - t0} ms)"
-    catch e =>
-      timerLog s!"  complete-hook {w} FAIL {(← IO.monoMsNow) - t0} ms"
-      logUnprovedLaw m!"specimen.emitComplete: {w} not proved complete: {e.toMessageData}"
 
 initialize specimenCompleteHook.set <| some fun gens => do
   if Lean.Option.get (← getOptions) specimen.deferComplete then
@@ -1114,11 +1110,21 @@ def auditWorkers (ws : Array Name) (what : String) (complete : Bool) : CommandEl
     if !b && !clean.contains c then modifyEnv (specimenAuditedExt.addEntry · c)
   logInfo m!"{what}: {laws.size} laws, each depending only on the standard axioms"
 
-/-- The enumerators' searches of these components; an error if one does not close. -/
+/-- The recorded components an imported file has not proved complete already: a file that proves a
+derivation may import one that proved it, or part of it, and a law is declared once. -/
+def pendingComponents : CommandElabM (List Nat) := do
+  let env ← getEnv
+  let blocks := specimenDeferredExt.getState env
+  return (List.range blocks.size).filter fun k =>
+    (blocks[k]!).any fun (w, _, _) => !env.contains (w ++ `complete)
+
+/-- The enumerators' searches of these components, but for those an imported file proved; an error if one
+does not close. -/
 def proveSearches (ks : List Nat) : CommandElabM Unit := do
   for k in ks do
     let env ← getEnv
-    let enums := (← deferredBlock k).map (·.1) |>.filter (isEnumWorker env)
+    let enums := (← deferredBlock k).map (·.1) |>.filter fun w =>
+      isEnumWorker env w && !env.contains (w ++ `searchHits)
     unless enums.isEmpty do
       unless ← proveSearchHitsParallel enums do liftTermElabM <| proveSearchHits enums
 
@@ -1178,26 +1184,29 @@ elab_rules : command
     auditWorkers ws "soundness" false
   | `(#specimen_prove_all_but [$cs,*]) => withProofOptions do
     let skip ← cs.getElems.mapM resolveComponent
-    let n := (specimenDeferredExt.getState (← getEnv)).size
-    proveSearches (List.range n)
-    for k in [:n] do
-      if skip.contains k then continue
+    let pending ← pendingComponents
+    -- the listed components' searches too: `#specimen_prove_finish` does not prove them
+    proveSearches pending
+    let todo := pending.filter (!skip.contains ·)
+    for k in todo do
       deferredFacts k
       completeBlock (← deferredBlock k)
     let blocks := specimenDeferredExt.getState (← getEnv)
-    let ws := (List.range n).filter (!skip.contains ·) |>.toArray.flatMap fun k =>
-      (blocks[k]!).map (·.1)
-    auditWorkers ws s!"{n - skip.size} components" true
+    let ws := todo.toArray.flatMap fun k => (blocks[k]!).map (·.1)
+    auditWorkers ws s!"{todo.length} components" true
   | `(#specimen_prove_stmts $c) => withProofOptions do
     let k ← resolveComponent c
+    unless (← pendingComponents).contains k do return
     deferredFacts k
     completeBlock (← deferredBlock k) .stmts
   | `(#specimen_prove_slice $c $i of $n) => withProofOptions do
     let k ← resolveComponent c
+    unless (← pendingComponents).contains k do return
     deferredFacts k
     completeBlock (← deferredBlock k) (.slice i.getNat n.getNat 0)
   | `(#specimen_prove_finish $c) => withProofOptions do
     let k ← resolveComponent c
+    unless (← pendingComponents).contains k do return
     deferredFacts k
     let b ← deferredBlock k
     completeBlock b .proveMissing
@@ -1209,15 +1218,15 @@ elab_rules : command
     withProofOptions do
       let blocks := specimenDeferredExt.getState (← getEnv)
       let min := specimen.splitMinWorkers.get opts
-      let large := (List.range blocks.size).filter (blocks[·]!.size ≥ min) |>.toArray
-      proveSearches (List.range blocks.size)
-      for k in [:blocks.size] do
+      let todo ← pendingComponents
+      let large := todo.filter (blocks[·]!.size ≥ min) |>.toArray
+      proveSearches todo
+      for k in todo do
         deferredFacts k
         if large.contains k then completeBlock (← deferredBlock k) .stmts
         else completeBlock (← deferredBlock k)
-      let ws := (List.range blocks.size).filter (!large.contains ·) |>.toArray.flatMap fun k =>
-        (blocks[k]!).map (·.1)
-      auditWorkers ws s!"{blocks.size - large.size} components" true
+      let ws := todo.filter (!large.contains ·) |>.toArray.flatMap fun k => (blocks[k]!).map (·.1)
+      auditWorkers ws s!"{todo.length - large.size} components" true
       modifyEnv (specimenSplitExt.addEntry · { large, opts, ns := sc.currNamespace, openDecls := sc.openDecls })
       let env ← getEnv
       let name (k : Nat) : String :=
@@ -1240,6 +1249,7 @@ elab_rules : command
       | throwError "#specimen_prove_split_finish: import the part files"
     withRecordedScope r <| withProofOptions do
       for k in r.large do
+        unless (← pendingComponents).contains k do continue
         let b ← deferredBlock k
         deferredFacts k
         completeBlock b .proveMissing
