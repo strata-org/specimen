@@ -159,7 +159,10 @@ initialize specimenEnumSoundHook.set <| some fun enums sounds => do
   let facts : Array Term := sounds.filterMap fun n =>
     if n.getString! == "searchFinds" then
       some ⟨mkNode ``Lean.Parser.Term.explicit #[mkAtom "@", mkIdent n]⟩ else none
-  try
+  provingLaw m!"specimen.emitSound: enumerators {", ".intercalate (enums.toList.map toString)} \
+      not proved to search soundly"
+      (onFail := fun e => do
+        timerLog s!"    searchFinds error: {(← e.toMessageData.toString).take 1500}") do
     -- Proved before, ahead of the soundness the second needs, in a block with checkers.
     let todo ← enums.filterM fun w => return !(← getEnv).contains (w ++ `searchFinds)
     unless todo.isEmpty do
@@ -173,9 +176,5 @@ initialize specimenEnumSoundHook.set <| some fun enums sounds => do
       let env ← getEnv
       if env.contains (w ++ `sound) && env.contains (w ++ `searchFinds) && !env.contains (w ++ `searchSound) then
         liftTermElabM <| proveSearchSound w
-  catch e =>
-    timerLog s!"    searchFinds error: {(← e.toMessageData.toString).take 1500}"
-    logUnprovedLaw m!"specimen.emitSound: enumerators {", ".intercalate (enums.toList.map toString)} \\
-      not proved to search soundly: {e.toMessageData}"
 
 end Specimen.Correctness

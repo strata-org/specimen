@@ -164,10 +164,10 @@ open Suite.TotalGen Specimen in
 #eval show IO Bool from do
   let ds ← draws fun size => BasaltSampler.toPlausibleGen
     (BacktrackGenFor.gen (G := BasaltSampler) (P := fun e => typing [] e (.Fun .Nat .Nat)) size size)
-  -- every draw is a term of the type, and from size 1 on all succeed
+  -- every draw is a term of the type, none succeeds at size 0, and all 25 do at each size from 1 to 7
   let valid := ds.all fun (_, e) => match DecOpt.decOpt (typing [] e (.Fun .Nat .Nat)) 20 with
     | .ok true => true | _ => false
-  return valid && ds.length ≥ 150 && (ds.filter (·.1 == 0)).isEmpty
+  return valid && ds.length == 175 && (ds.filter (·.1 == 0)).isEmpty
 
 open Suite.TotalGen Specimen in
 /-- info: true -/

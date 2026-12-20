@@ -1625,27 +1625,6 @@ private partial def synthExternalConstraints (indName : Name) (args : List Const
     try buildSynth 0 (.const indName indLevels) #[] 0
     catch _ => pure #[]
 
-/-- Whether some rule of `scheds` outputs a value it invents (`InductiveSchedule.inventsOutput`):
-    drawn unconstrained, matched out of such a value, or produced by a mode that invents it. A mode
-    not derived yet, or served by an existing instance, is taken not to invent. -/
-def schedulesInventOutput (memo : Std.HashMap SpecKey MemoEntry) (scheds : List (Name × Schedule)) :
-    Bool :=
-  scheds.any fun (_, (steps, sort)) =>
-    let outs := match sort with | .ProducerSchedule _ conc => conc | _ => []
-    let invented := steps.foldl (init := ({} : Std.HashSet Name)) fun acc st => match st with
-      | .Unconstrained n _ _ => acc.insert n
-      | .Match _ n p => if acc.contains n then (MExp.patternVars p).foldl (·.insert ·) acc else acc
-      | .SuchThat vs (.NonRec (rel, args)) ps =>
-        let outIdxs := vs.filterMap fun (n, _) =>
-          args.findIdx? fun a => match a with | .Unknown v => v == n | _ => false
-        let ds := match ps with | .Generator => DeriveSort.Generator | .Enumerator => .Enumerator
-        let invents := match memo[({ inductiveName := rel, outputIndices := outIdxs, deriveSort := ds } : SpecKey)]? with
-          | some (.done d) => d.inventsOutput
-          | _ => false
-        if invents then vs.foldl (fun a (n, _) => a.insert n) acc else acc
-      | _ => acc
-    outs.any fun o => (varsInConstructorExpr o).any invented.contains
-
 /-- A spec's type-class requirements: each class paired with the argument position of the type
     parameter it constrains. -/
 abbrev ParamConstraints := Array (Name × Nat)
@@ -2166,17 +2145,16 @@ def instanceExistsFor (key : SpecKey) (plausible : Bool := false) : TermElabM Bo
     6. Store result in memo -/
 partial def deriveBestInductiveSchedule (key : SpecKey)
     (memo : IO.Ref (Std.HashMap SpecKey MemoEntry))
-    (scheduleRewriter : List ScheduleStep → List ScheduleStep := id) : TermElabM Score := do
+    (scheduleRewriter : List ScheduleStep → List ScheduleStep := id)
+    (refresh : Bool := false) : TermElabM Score := do
   -- 1. Check memo
   let current ← memo.get
-  match current[key]? with
-  -- Both cases return `default` which is the empty/zero-cost score.
-  -- In-progress (mutual/recursive) and failed (must be user-provided) deps
-  -- have unknown quality, so we assign a neutral score rather than penalizing.
-  | some .inProgress => return default
-  | some (.done indSched) => return indSched.score
-  | some (.failed _) => return default
-  | none => pure ()
+  let previousProps ← match current[key]? with
+    | some (.inProgress _) | some (.failed _) => return default
+    | some (.done indSched) =>
+      if !refresh then return indSched.score
+      pure indSched.props
+    | none => pure []
 
   -- 2. Non-inductive heads (e.g. LE.le, Not) — try to find an existing instance
   unless (← isInductive key.inductiveName) do
@@ -2222,7 +2200,7 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
     return bundle.emptyScore
 
   -- 3. Insert inProgress placeholder (cycle detection)
-  memo.modify (·.insert key .inProgress)
+  memo.modify (·.insert key (.inProgress previousProps))
   withMemoProvenance key do
   let startTime ← IO.monoNanosNow
 
@@ -2326,7 +2304,7 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
       score := score
       derivationTimeUs := elapsed
       ctorStats := ctorStats
-      inventsOutput := schedulesInventOutput (← memo.get) (base ++ rec_)
+      props := previousProps
     }
     memo.modify (·.insert key (.done indSched))
     -- Store its finiteness for the scorer (`specimen.emitTotal`).
@@ -3318,8 +3296,7 @@ private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (
       if wasFinite then
         let v ← liftTermElabM <| Specimen.finiteness.ofEntry (Specimen.finiteness.read m) k m[k]?
         if v.finite then continue
-      memo.modify (·.erase k)
-      let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo
+      let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (refresh := true)
       rederived := rederived + 1
       let m ← memo.get
       -- Read again: the search stored a value computed with its own entry unknown.
@@ -3356,6 +3333,29 @@ private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (
   unless converged do
     logWarning m!"specimen.emitTotal: the finiteness fixpoint did not converge in 64 rounds, so some \
       modes may lack a total worker they could have"
+
+/-- Re-score after output invention is known. The changed value can affect a candidate
+    that lost during an earlier search, so rescore checkers and enumerators across the memo. -/
+private def stabilizeInventionScores (memo : IO.Ref (Std.HashMap SpecKey MemoEntry))
+    (roots : List SpecKey) : CommandElabM Unit := do
+  let mut previouslyInventing : Std.HashSet SpecKey := {}
+  for _ in [:64] do
+    let m ← memo.get
+    let inventing ← liftTermElabM <| Specimen.solveInventsOutput m
+    for (k, entry) in m.toList do
+      let value := inventing.contains k
+      if Specimen.storedInvention (some entry) != value then
+        Specimen.inventsOutput.store memo k ⟨value⟩
+    let changed := inventing.size != previouslyInventing.size ||
+      inventing.toList.any (!previouslyInventing.contains ·)
+    if !changed then return
+    previouslyInventing := inventing
+    for (k, entry) in m.toList do
+      if let .done s := entry then
+        if !s.alreadyExists && (k.deriveSort == .Checker || k.deriveSort == .Enumerator) then
+          let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (refresh := true)
+    if specimen.emitTotal.get (← getOptions) then finitenessFixpoint memo roots
+  logWarning "specimen: output invention scoring did not stabilize in 64 rounds"
 
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do
@@ -3443,9 +3443,10 @@ def elabDeriveMutual : CommandElab := fun stx => do
             {changed.size} changed{if changed.isEmpty then "" else s!": {changed.toList.map fun k => s!"{k.inductiveName}{k.outputIndices}"}"}"
           if changed.isEmpty then break
         let tFix0 ← IO.monoMsNow
-        if Lean.Option.get (← getOptions) specimen.emitTotal then
-          finitenessFixpoint memo <| specMeta.toList.map fun (indName, outIdxs, _, ds) =>
-            { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds }
+        let roots := specMeta.toList.map fun (indName, outIdxs, _, ds) =>
+          { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds : SpecKey }
+        if specimen.emitTotal.get (← getOptions) then finitenessFixpoint memo roots
+        stabilizeInventionScores memo roots
         let tSearch ← IO.monoMsNow
         if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
           logInfo m!"⏱ finiteness fixpoint (ms): {tSearch - tFix0}, search before it {tFix0 - tStart}"

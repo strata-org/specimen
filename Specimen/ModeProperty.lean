@@ -1,4 +1,5 @@
 import Specimen.Debug
+import Specimen.MExp
 import Specimen.Schedules
 import Specimen.SizeChange
 import Specimen.TotalFor
@@ -9,7 +10,7 @@ import Specimen.TotalFor
 A mode property is a fact about each derived mode (a relation at an output pattern, as a generator,
 enumerator or checker), computed from the mode's chosen schedules and the properties of the modes
 they use. It is stored on the mode's memo entry (`InductiveSchedule.props`), where the scorer,
-`DeriveTotal` and the proofs read it. The property defined here is `finiteness`.
+`DeriveTotal` and the proofs read it. The properties defined here are `finiteness` and `inventsOutput`.
 -/
 
 open Lean Meta Schedules
@@ -26,10 +27,8 @@ structure ModeProperty (α : Type) [BEq α] [TypeName α] where
   given : SpecKey → MetaM α
   /-- A mode that could not be derived. -/
   failed : α
-  /-- A step's value, from the values of the modes it uses (`dep`). -/
-  step : (dep : SpecKey → MetaM α) → ScheduleStep → MetaM α
-  /-- A schedule's value from its steps'. -/
-  sched : List α → α
+  /-- A schedule's value, from the values of the modes it uses (`dep`). -/
+  sched : (dep : SpecKey → MetaM α) → Schedule → MetaM α
   /-- A mode's value from its constructors'. -/
   ctors : List α → α
   /-- A refinement by the whole mode. -/
@@ -57,9 +56,8 @@ def ofEntry (dep : SpecKey → MetaM α) (key : SpecKey) (e? : Option MemoEntry)
   | some (.done s) =>
     if s.alreadyExists then return ← P.given key
     let mut cs : Array α := #[]
-    for (_, (steps, _)) in s.baseSchedules ++ s.recSchedules do
-      let vs ← steps.mapM fun st => P.step (fun k => if k == key then pure P.unknown else dep k) st
-      cs := cs.push (P.sched vs)
+    for (_, schedule) in s.baseSchedules ++ s.recSchedules do
+      cs := cs.push (← P.sched (fun k => if k == key then pure P.unknown else dep k) schedule)
     P.mode s (P.ctors cs.toList)
   | some (.failed _) => return P.failed
   | _ => return P.unknown
@@ -229,6 +227,19 @@ def siteFinite (dep : SpecKey → MetaM SearchFinite) (key : SpecKey) (args : Li
   let key := if key.deriveSort == .Generator then { key with deriveSort := .Enumerator } else key
   hasTotalInstanceAt key args
 
+private def finiteStep (dep : SpecKey → MetaM SearchFinite) : ScheduleStep → MetaM Bool
+  -- a value drawn from a finite type
+  | .Unconstrained _ (.NonRec (n, [])) _ => isFiniteType n
+  | .Unconstrained .. => pure false
+    -- `DeriveTotal` cannot make total a value chosen inside an argument, or a negated recursive check
+  | st@(.SuchThat vs (.NonRec (_, args)) _) => do
+    if !(vs.all fun (v, _) => args.any fun | .Unknown u => u == v | _ => false) then return false
+    (ModeProperty.stepDeps st).allM fun k => siteFinite dep k args
+  | st@(.Check (.NonRec (_, args)) _) =>
+    (ModeProperty.stepDeps st).allM fun k => siteFinite dep k args
+  | .Check (.Rec ..) false | .Check (.MutRec ..) false => pure false
+  | _ => pure true
+
 /-- Whether a mode's chosen schedules search only finitely: no constructor draws an unconstrained
     value or uses an infinite mode, and the mode's recursion on itself terminates by size change.
     A greatest fixpoint: a cycle is finite unless something in it is not. -/
@@ -242,19 +253,7 @@ def finiteness : ModeProperty SearchFinite where
     let k := if k.deriveSort == .Generator then { k with deriveSort := .Enumerator } else k
     return ⟨← hasTotalInstance k⟩
   failed := ⟨false⟩
-  step dep st := match st with
-    -- a value drawn from a finite type
-    | .Unconstrained _ (.NonRec (n, [])) _ => return ⟨← isFiniteType n⟩
-    | .Unconstrained .. => pure ⟨false⟩
-    -- `DeriveTotal` cannot make total a value chosen inside an argument, or a negated recursive check
-    | .SuchThat vs (.NonRec (_, args)) _ => do
-      if !(vs.all fun (v, _) => args.any fun | .Unknown u => u == v | _ => false) then return ⟨false⟩
-      return ⟨← (ModeProperty.stepDeps st).allM fun k => siteFinite dep k args⟩
-    | .Check (.NonRec (_, args)) _ =>
-      return ⟨← (ModeProperty.stepDeps st).allM fun k => siteFinite dep k args⟩
-    | .Check (.Rec ..) false | .Check (.MutRec ..) false => pure ⟨false⟩
-    | _ => pure ⟨true⟩
-  sched vs := ⟨vs.all (·.finite)⟩
+  sched dep schedule := return ⟨← schedule.1.allM (finiteStep dep)⟩
   ctors vs := ⟨vs.all (·.finite)⟩
   mode s v := do
     if !v.finite then return v
@@ -263,5 +262,57 @@ def finiteness : ModeProperty SearchFinite where
       let scheduled := (s.baseSchedules ++ s.recSchedules).map (·.1)
       unless iv.ctors.all scheduled.contains do return ⟨false⟩
     return ⟨Specimen.SizeChange.selfTerminates (← getEnv) s (← typeArgNames s)⟩
+
+/-- Whether a producer can return a value drawn unconstrained, including a value passed
+    through a pattern match or supplied by another producer. -/
+structure OutputInvention where
+  invents : Bool
+  deriving BEq, Inhabited
+
+deriving instance TypeName for OutputInvention
+
+def inventsOutput : ModeProperty OutputInvention where
+  name := `inventsOutput
+  unknown := ⟨false⟩
+  given _ := pure ⟨false⟩
+  failed := ⟨false⟩
+  sched dep schedule := do
+    let (steps, sort) := schedule
+    let .ProducerSchedule _ outputs := sort | return ⟨false⟩
+    let mut invented : Std.HashSet Name := {}
+    for st in steps do
+      match st with
+      | .Unconstrained n _ _ => invented := invented.insert n
+      | .Match _ n p =>
+        if invented.contains n then
+          invented := (MExp.patternVars p).foldl (·.insert ·) invented
+      | .SuchThat vs (.NonRec _) _ =>
+        if ← (ModeProperty.stepDeps st).anyM (fun k => return (← dep k).invents) then
+          invented := vs.foldl (fun acc (n, _) => acc.insert n) invented
+      | _ => pure ()
+    return ⟨outputs.any fun o => (varsInConstructorExpr o).any invented.contains⟩
+  ctors values := ⟨values.any (·.invents)⟩
+
+/-- Read the last settled output-invention value, including during a refresh. -/
+def storedInvention (entry : Option MemoEntry) : Bool :=
+  match entry with
+  | some (.done s) => ((inventsOutput.stored s).getD ⟨false⟩).invents
+  | some (.inProgress props) =>
+    ((props.lookup inventsOutput.name).bind (·.val.get? OutputInvention)).any (·.invents)
+  | _ => false
+
+/-- Solve output invention over the chosen schedules. Each iteration can only add modes,
+    so a cycle with no source of invented values remains at the bottom. -/
+def solveInventsOutput (memo : Std.HashMap SpecKey MemoEntry) : MetaM (Std.HashSet SpecKey) := do
+  let producers := memo.toList.filter fun (k, e) =>
+    k.deriveSort != .Checker && (match e with | .done s => !s.alreadyExists | _ => false)
+  let mut inventing : Std.HashSet SpecKey := {}
+  repeat
+    let size := inventing.size
+    for (key, entry) in producers do
+      unless inventing.contains key do
+        if (← inventsOutput.ofEntry (fun k => pure ⟨inventing.contains k⟩) key (some entry)).invents then
+          inventing := inventing.insert key
+    if size == inventing.size then return inventing
 
 end Specimen
