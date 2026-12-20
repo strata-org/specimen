@@ -21,7 +21,7 @@ roots = ["SpecimenTest", "SpecimenTest.Proofs"]
 name = "Specimen"
 # `Specimen.Interp`, `Specimen.Basalt` and `Specimen.Enum` are opt-in, not imported by `Specimen`, so
 # they are roots of their own.
-roots = ["Specimen", "Specimen.Interp", "Specimen.Basalt", "Specimen.Enum", "Specimen.Requirements"]
+roots = ["Specimen", "Specimen.Interp", "Specimen.Basalt", "Specimen.Enum", "Specimen.Requirements", "Specimen.Visual"]
 
 [[require]]
 name = "batteries"
