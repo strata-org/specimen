@@ -162,8 +162,8 @@ where inversionAwareStepScorer₀ : StepScorer InversionAwareScore := fun key me
         let enumKey : SpecKey := { inductiveName := indName, outputIndices := outputIdxs,
                                    deriveSort := .Enumerator }
         discard <| depBase memo enumKey  -- recorded as a read, for provenance
-        pure (producingFabrication key enumKey memo)
-    return { base := { density := depDensity, fabrication := if isChecker then producingFab else 0,
+        if isChecker then producingFabrication key enumKey memo else pure 0
+    return { base := { density := depDensity, fabrication := producingFab,
                        locality := localityOf key src, varDeps := varDeps } }
 
 /-- The state of `InversionAwareScore`'s scorer after a prefix of a schedule: its steps' scores

@@ -1653,8 +1653,14 @@ def unboundedSteps (key : SpecKey) (memo : Std.HashMap SpecKey MemoEntry)
 
 /-- A search through a producer that invents its output is generate-and-test.
     Another mode of the same relation counts as recursion. -/
-def producingFabrication (key dep : SpecKey) (memo : Std.HashMap SpecKey MemoEntry) : Nat :=
-  if dep.inductiveName != key.inductiveName && Specimen.storedInvention memo[dep]? then 1 else 0
+def producingFabrication (key dep : SpecKey) (memo : Std.HashMap SpecKey MemoEntry) : IO Nat := do
+  if dep.inductiveName == key.inductiveName then return 0
+  let value := Specimen.storedInvention memo[dep]?
+  inventionReads.modify fun reads =>
+    let mine := reads.getD key {}
+    let values := mine.getD dep []
+    if values.contains value then reads else reads.insert key (mine.insert dep (value :: values))
+  return if value then 1 else 0
 
 def budgetAwareStepScorer : StepScorer BudgetAwareScore := fun key memo inputVars step => do
   let s ← budgetAwareStepScorer₀ key memo inputVars step
@@ -1694,16 +1700,12 @@ where budgetAwareStepScorer₀ : StepScorer BudgetAwareScore := fun key memo inp
         else match memo[depKey]? with
           | some (.done depSched) => (Score.unwrap BudgetAwareScore depSched.score).density
           | _ => .Partial
-    let producingFab : Nat := match src with
+    let fabrication ← match src with
       | .NonRec (indName, _) =>
-        let enumKey : SpecKey := {
-          inductiveName := indName
-          outputIndices := outputIdxs
-          deriveSort := .Enumerator
-        }
-        producingFabrication key enumKey memo
-      | _ => 0
-    let fabrication := if isChecker then producingFab else 0
+        if isChecker then
+          producingFabrication key { inductiveName := indName, outputIndices := outputIdxs, deriveSort := .Enumerator } memo
+        else pure 0
+      | _ => pure 0
     return { density := depDensity, fabrication := fabrication, locality := classifyLocality key src, varDeps := varDeps }
 
 def budgetAwareScheduleScorer : ScheduleScorer BudgetAwareScore := fun stepScores =>
