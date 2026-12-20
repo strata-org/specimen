@@ -11,6 +11,8 @@ import Specimen.Tactic.Schedule
 import Specimen.Tactic.TestLoop
 import Specimen.Tactic.Shrink
 import Specimen.Tactic.Widget
+import Specimen.Tactic.Walk
+import Specimen.Tactic.Steer
 
 import Plausible.Tactic
 import Plausible.DeriveShrinkable
@@ -75,50 +77,69 @@ private def extractSizeField (cfg : Syntax) (fieldName : String) : Option Nat :=
     | _ => `Specimen.Tactic.testsField
   findFieldNum cfg kind
 
+/-- Modules whose datatypes come with their instances, or are not the user's to derive for. -/
+private def libraryPrefixes : List Name :=
+  [`Init, `Lean, `Std, `Batteries, `Mathlib, `Plausible, `Basalt, `Specimen, `Aesop, `Qq]
+
 /-- Relations reached through a class method, such as `y ∈ l` (`Membership.mem`), restated as the
     inductive the instance defines them by (`List.Mem y l`), which a schedule can derive producers
-    and checkers for. Only where the unfolding lands on an inductive proposition; the order and
-    equality classes are left alone, since schedules handle them directly. -/
+    and checkers for. Likewise a user's definition that abbreviates a relation
+    (`def WellTyped e t := HasTy [] e t`). Only where the unfolding lands on an inductive proposition;
+    the order and equality classes are left alone, since schedules handle them directly. -/
 def unfoldClassRelations (e : Expr) : MetaM Expr :=
   Meta.transform e (pre := fun e => do
     let some f := e.getAppFn.constName? | return .continue
     if [``LE.le, ``LT.lt, ``GE.ge, ``GT.gt, ``Eq, ``Ne].contains f then return .continue
-    unless (← getEnv).isProjectionFn f do return .continue
-    let some e' ← unfoldProjInst? e | return .continue
+    let env ← getEnv
+    let unfolded? ← if env.isProjectionFn f then unfoldProjInst? e
+      else do
+        let some (.defnInfo _) := env.find? f | return .continue
+        if let some idx := env.getModuleIdxFor? f then
+          if libraryPrefixes.any (·.isPrefixOf env.header.moduleNames[idx.toNat]!) then return .continue
+        unless ← isProp e do return .continue
+        delta? e
+    let some e' := unfolded? | return .continue
     let e' := e'.headBeta
     let some g := e'.getAppFn.constName? | return .continue
     let .inductInfo _ ← getConstInfo g | return .continue
     unless ← isProp e' do return .continue
     return .visit e')
 
-/-- Modules whose datatypes come with their instances, or are not the user's to derive for. -/
-private def libraryPrefixes : List Name :=
-  [`Init, `Lean, `Std, `Batteries, `Mathlib, `Plausible, `Basalt, `Specimen, `Aesop, `Qq]
-
 /-- The user's datatypes `tys` are built from, each after the datatypes its constructors' fields
-    use, so a derived instance finds its fields' instances. A user datatype is an inductive in a
+    use, so a derived instance finds its fields' instances, and those the relations in `tys` mention
+    in their rules. A user datatype is an inductive in a
     `Type` declared outside the libraries (`libraryPrefixes`) and not a class. -/
 partial def userDataTypes (tys : Array Expr) : MetaM (Array Name) := do
   let env ← getEnv
   let isUser (n : Name) : MetaM Bool := do
-    let .inductInfo info ← getConstInfo n | return false
+    let .inductInfo _ ← getConstInfo n | return false
     if isClass env n then return false
     if let some idx := env.getModuleIdxFor? n then
       let mod := env.header.moduleNames[idx.toNat]!
       if libraryPrefixes.any (·.isPrefixOf mod) then return false
-    -- a datatype, not a proposition: its type ends in `Type _`
-    forallTelescopeReducing info.type fun _ s => return !s.isProp
+    return true
+  -- A relation is searched for the datatypes its rules mention, and is not itself one.
+  let isData (n : Name) : MetaM Bool := do
+    forallTelescopeReducing (← getConstInfoInduct n).type fun _ s => return !s.isProp
+  -- The constants in `e`, looking inside abbreviations such as `abbrev Packet := Node × Msg`.
+  let constants (e : Expr) : MetaM (Array Name) := do
+    let e ← Core.transform e (pre := fun e => do
+      let some n := e.getAppFn.constName? | return .continue
+      unless ← isReducible n do return .continue
+      let some e' ← delta? e | return .continue
+      return .visit e'.headBeta)
+    return e.getUsedConstants
   let rec visit (n : Name) (acc : Array Name × NameSet) : MetaM (Array Name × NameSet) := do
     if acc.2.contains n then return acc
     let mut acc := (acc.1, acc.2.insert n)
     let .inductInfo info ← getConstInfo n | return acc
     for c in info.ctors do
-      for m in (← getConstInfo c).type.getUsedConstants do
+      for m in ← constants (← getConstInfo c).type do
         if m != n && (← isUser m) then acc ← visit m acc
-    return (acc.1.push n, acc.2)
+    return (if ← isData n then acc.1.push n else acc.1, acc.2)
   let mut acc : Array Name × NameSet := (#[], {})
   for ty in tys do
-    for n in (← instantiateMVars ty).getUsedConstants do
+    for n in ← constants (← instantiateMVars ty) do
       if ← isUser n then acc ← visit n acc
   return acc.1
 
@@ -219,16 +240,29 @@ def verdictOfError (msg : String) : String :=
     work continues until the file is finished; what this buys is a build that fails with a
     diagnosis rather than one that never finishes. -/
 private def runWithinBudget (prop : TSyntax `term) (seed : Nat)
-    (action : IO Specimen.TestReport) : CommandElabM Specimen.TestReport := do
+    (action : IO.Ref (Option Specimen.TestReport) → IO Specimen.TestReport) :
+    CommandElabM Specimen.TestReport := do
   let budgetMs := Lean.Option.get (← getOptions) specimen.testTimeoutMs
-  if budgetMs == 0 then
-    return (← action)
-  let task ← IO.asTask action
-  let deadline := (← IO.monoNanosNow) + budgetMs * 1000000
+  let shrinkMs := Lean.Option.get (← getOptions) specimen.shrinkTimeoutMs
+  let best ← IO.mkRef none
+  if budgetMs == 0 && shrinkMs == 0 then
+    return (← action best)
+  let task ← IO.asTask (action best)
+  let start ← IO.monoMsNow
+  let mut shrinkStart : Option Nat := none
   repeat
     if ← IO.hasFinished task then
       return (← IO.ofExcept task.get)
-    if (← IO.monoNanosNow) ≥ deadline then
+    let now ← IO.monoMsNow
+    let outOfTime := budgetMs != 0 && now - start ≥ budgetMs
+    -- A counterexample being shrunk is already a result: running out of time costs only its size.
+    if let some report ← best.get then
+      let since := shrinkStart.getD now
+      shrinkStart := some since
+      if outOfTime || (shrinkMs != 0 && now - since ≥ shrinkMs) then
+        IO.cancel task
+        return { report with message := report.message ++ "\n(shrinking stopped: out of time)" }
+    if outOfTime then
       IO.cancel task
       throwError "specimen: testing {prop} did not finish within {budgetMs}ms \
         (specimen.testTimeoutMs).\n\
@@ -269,6 +303,13 @@ unsafe def runSpecimenTest (cfg : Option Syntax) (prop : TSyntax `term) (quiet :
         return if ← isProp t then none else some t
       return tys.push e
   ensureDataInstances dataTys
+  let walkSteps := Lean.Option.get (← getOptions) specimen.walk
+  if walkSteps != 0 && Lean.Option.get (← getOptions) specimen.emitBasalt then
+    for R in (dataTys.back?.map (·.getUsedConstants)).getD #[] do
+      if (← getEnv).find? R matches some (.inductInfo _) then
+        let seed := max 1 (Lean.Option.get (← getOptions) specimen.testSeed)
+        if Lean.Option.get (← getOptions) specimen.steer then deriveSteeredWalk R prop walkSteps seed
+        else deriveWalk R walkSteps seed
   let scheduleResult ← withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
     liftTermElabM do
       let e ← elabTerm prop (some (mkSort .zero))
@@ -319,8 +360,16 @@ unsafe def runSpecimenTest (cfg : Option Syntax) (prop : TSyntax `term) (quiet :
             let _ ← (deriveBestInductiveSchedule hypCheckerKey memo).run termElabCtx
       | _ => pure ()
 
-    let finalMemo ← memo.get
     let directDeps : Array ScheduleDep := (collectNonRecDeps steps).toArray
+    -- As in `derive_mutual`: a schedule chosen before a mode it uses was found infinite is chosen again.
+    -- Without this, a rule may guess a value and then check it where it could have produced it.
+    if Lean.Option.get (← getOptions) specimen.emitTotal then
+      withScope (fun scope => { scope with opts := scope.opts.set `specimen.multiOutput true }) do
+        finitenessFixpoint memo <| directDeps.toList.filterMap fun dep =>
+          if dep.kind == DepKind.relation || dep.kind == DepKind.checker then
+            some { inductiveName := dep.inductiveName, outputIndices := dep.outputIndices, deriveSort := dep.deriveSort }
+          else none
+    let finalMemo ← memo.get
     let mut usedKeys : Std.HashSet SpecKey := {}
     -- Include the conclusion checker in the used keys
     match sort with
@@ -422,7 +471,7 @@ unsafe def runSpecimenTest (cfg : Option Syntax) (prop : TSyntax `term) (quiet :
       instantiateMVars e
     let expectedType ← liftTermElabM <| inferType e
     let action ← liftTermElabM <| unsafe Lean.Meta.evalExpr
-      (IO Specimen.TestReport) expectedType e
+      (IO.Ref (Option Specimen.TestReport) → IO Specimen.TestReport) expectedType e
     let report ← runWithinBudget prop seed action
     let resultMsg := report.message
     let shrinkTree := report.shrinkTree

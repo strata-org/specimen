@@ -4,7 +4,7 @@ namespace ShrinkConnectedRegression
 set_option specimen.emitBasalt true
 set_option specimen.richOutput false
 set_option specimen.shrinkTrace true
-set_option specimen.testSeed 20261202
+set_option specimen.testSeed 1
 inductive T1 : Type where
   | c1 : T1
   | c2 : T1

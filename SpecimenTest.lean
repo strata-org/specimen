@@ -204,3 +204,9 @@ import SpecimenTest.BoundedIndexTest
 
 import SpecimenTest.ShrinkTraceTest
 import SpecimenTest.ShrinkConnectedRegression
+import SpecimenTest.ShrinkTimeoutTest
+import SpecimenTest.DefRelationTest
+import SpecimenTest.WalkTest
+import SpecimenTest.SteerTest
+import SpecimenTest.TheoremFinitenessTest
+import SpecimenTest.LeafPairsTest

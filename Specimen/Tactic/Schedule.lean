@@ -46,7 +46,7 @@ def getTheoremSchedule (theoremType : Expr)
     let bindersWithTypes ← binders.mapM fun fvar => do
       let localDecl := (← getLCtx).get! fvar.fvarId!
       let userName := localDecl.userName
-      if not userName.hasMacroScopes || localDecl.binderInfo == .instImplicit then
+      if localDecl.binderInfo == .instImplicit || !(← Meta.isProp localDecl.type) then
         return (some userName, localDecl.type)
       else
         return (none, localDecl.type)

@@ -22,7 +22,8 @@ namespace Specimen.Tactic
     definitions emitted for this proposition; sizes ramp from `minSize` to `maxSize` across
     `numTests` runs. `richOutput` also enables collecting the shrink-diagnostic tree, which
     only the infoview widget consumes. Yields
-    `IO Specimen.TestReport`.
+    `IO.Ref (Option Specimen.TestReport) → IO Specimen.TestReport`; the reference receives the
+    smallest counterexample so far while it is being shrunk.
 
     The draws come from one stream started at `seed` and threaded through the run by
     `Gen.runFrom`, so a run is reproducible from that number alone. `reportSeed` adds it to a
@@ -147,7 +148,7 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
     `(fun (sz : Nat) (specimen_g : $stdGenTy) =>
         let (r, g) := $runFromFn (($checkerIdent) sz sz sz) sz specimen_g
         (Specimen.TestOutcome.ofPlausible r, g))
-  liftTermElabM <| `((do
+  liftTermElabM <| `((fun (specimen_best : IO.Ref (Option Specimen.TestReport)) => (do
     let mut successes : Nat := 0
     let mut discards : Nat := 0
     let mut refuted : Nat := 0
@@ -183,6 +184,15 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
           for _ in List.range $shrinkDepthLit do
             let remaining := $attemptsLit - attempts
             if remaining == 0 then break
+            -- Checking a candidate may not terminate in useful time, so the counterexample in hand
+            -- is saved first.
+            specimen_best.set (some (
+              let $cexIdent:term := bestResult
+              let details := $formatExpr
+              { message := s!"Found counter-example!\n{details}\n({successes} tests passed, {discards} discarded, {bestCount} shrinks{$seedNote})",
+                shrinks := bestCount, shrinkAttempts := attempts, shrinkLimitReached := true,
+                counterexample := $reprsExpr,
+                passed := successes, refuted, exhausted, aborted : Specimen.TestReport }))
             expandedIds := expandedIds.push currentId
             let bound := min remaining $roundLimitLit
             let proposals := (Specimen.takeShrinkCandidates (bound + 1) (($shrinksIdent) bestResult fuel)).drop 1
@@ -231,6 +241,6 @@ def buildTestExpr (varNames : List Name) (varTypes : List Expr)
       | Specimen.TestOutcome.aborted => discards := discards + 1; aborted := aborted + 1
     return { message := s!"{successes} tests passed ({discards} discarded)",
              passed := successes, refuted, exhausted, aborted : Specimen.TestReport }
-    : IO Specimen.TestReport))
+    : IO Specimen.TestReport)))
 
 end Specimen.Tactic

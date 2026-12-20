@@ -457,11 +457,8 @@ def getScheduleForInductiveRelationConstructor
       let localCtx ← getLCtx
       let localDecl := localCtx.get! fvar.fvarId!
       let userName := localDecl.userName
-      -- An unnamed premise (`a = b → …`) elaborates to a binder with a hygienic name, which is how
-      -- hypotheses are told apart. An anonymous parameter (`(_ : List α)`) has one too, so a hygienic
-      -- binder is a hypothesis only if its type is a proposition.
-      if not userName.hasMacroScopes || localDecl.binderInfo == .instImplicit
-          || !(← Meta.isProp localDecl.type) then
+      -- A premise is a binder whose type is a proposition, named (`(h : a = b)`) or not (`a = b → …`).
+      if localDecl.binderInfo == .instImplicit || !(← Meta.isProp localDecl.type) then
         return (some userName, localDecl.type)
       else
         return (none, localDecl.type))
@@ -3284,7 +3281,7 @@ def emitSpecComponents
     again. Modes already infinite that use a newly infinite one are re-derived once the finite ones
     settle, if the roots still reach them. A fixpoint through the chosen schedules alone would not do:
     a cycle with one member on an infinite schedule would be infinite throughout. -/
-private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (roots : List SpecKey) :
+def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (roots : List SpecKey) :
     CommandElabM Unit := do
   let gens := Lean.Option.get (← getOptions) specimen.preferTotal
   let isTotalKey (k : SpecKey) (e : MemoEntry) : Bool := match e with

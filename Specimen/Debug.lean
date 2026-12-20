@@ -112,6 +112,21 @@ initialize specimenEnumSoundHook :
     IO.Ref (Option (Array Name → Array Name → Elab.Command.CommandElabM Unit)) ←
   IO.mkRef none
 
+/-- Under `specimen.emitBasalt`, the number of steps `specimen_test` walks to generate the values of a
+    relation that starts somewhere and takes steps (`Reach w → Step w w' → Reach w'`), instead of
+    generating them from the last step back; 0 does not walk. See `Specimen/Tactic/Walk.lean`. -/
+register_option specimen.walk : Nat := {
+  defValue := 0
+  descr := "steps to walk when generating the values of a step-by-step relation (0: do not walk)"
+}
+
+/-- With `specimen.walk`, learn from the first steps what each rule does, and walk towards states that meet the
+    theorem's other premises. See `Specimen/Tactic/Steer.lean`. -/
+register_option specimen.steer : Bool := {
+  defValue := false
+  descr := "walk towards states that meet the theorem's premises"
+}
+
 /-- When true, a derived **generator** emitted against Basalt (`specimen.emitBasalt`) shares a rule's
     size budget among its size-consuming calls by drawing a split (`Specimen.SizeSplit.drawEven`: each
     call its floor, the remainder uniformly over its compositions) instead of handing each the quotient
@@ -384,6 +399,13 @@ register_option specimen.shrinkDepth : Nat := {
 register_option specimen.shrinkTrace : Bool := {
   defValue := false
   descr := "record the bounded explored shrink tree in the machine-readable verdict"
+}
+
+/-- How long shrinking a counterexample may take, in milliseconds. Past it, the smallest
+    counterexample found so far is reported. `0` leaves only `specimen.testTimeoutMs`. -/
+register_option specimen.shrinkTimeoutMs : Nat := {
+  defValue := 5000
+  descr := "time limit for shrinking a counterexample (ms); the best one so far is then reported"
 }
 
 /-- Maximum candidate checks per counterexample shrink search. -/

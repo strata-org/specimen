@@ -259,3 +259,67 @@ instance instEnumForNatLe {n : Nat} : EnumFor Nat (fun x => x ≤ n) where
 
 instance instEnumForNatLt {n : Nat} : EnumFor Nat (fun x => x < n) where
   enum _ _ := if 0 < n then chooseNat 0 (n - 1) else Specimen.refute
+
+/-! A bound or a membership on a pair nothing else fixes: the scheduler asks for both at once. -/
+
+instance instBacktrackGenForNatLtPair :
+    BacktrackGenFor (Nat × Nat) (fun (a, b) => a < b) where
+  gen _ leafSize := do
+    let a ← chooseNat 0 leafSize
+    let k ← chooseNat 0 leafSize
+    pure (a, a + 1 + k)
+
+instance instEnumForNatLtPair :
+    EnumFor (Nat × Nat) (fun (a, b) => a < b) where
+  enum _ leafSize := do
+    let a ← chooseNat 0 leafSize
+    let k ← chooseNat 0 leafSize
+    pure (a, a + 1 + k)
+
+instance instBacktrackGenForNatLePair :
+    BacktrackGenFor (Nat × Nat) (fun (a, b) => a ≤ b) where
+  gen _ leafSize := do
+    let a ← chooseNat 0 leafSize
+    let k ← chooseNat 0 leafSize
+    pure (a, a + k)
+
+instance instEnumForNatLePair :
+    EnumFor (Nat × Nat) (fun (a, b) => a ≤ b) where
+  enum _ leafSize := do
+    let a ← chooseNat 0 leafSize
+    let k ← chooseNat 0 leafSize
+    pure (a, a + k)
+
+instance instBacktrackGenForMemPair {α : Type} [Basalt.ArbitrarySized α] :
+    BacktrackGenFor (List α × α) (fun (l, x) => x ∈ l) where
+  gen _ leafSize := do
+    let x ← Basalt.ArbitrarySized.arbitrarySized leafSize
+    let l : List α ← Basalt.ArbitrarySized.arbitrarySized leafSize
+    let i ← chooseNat 0 l.length (Nat.zero_le _)
+    pure (l.take i ++ x :: l.drop i, x)
+
+instance instEnumForMemPair {α : Type} [Basalt.ArbitrarySized α] :
+    EnumFor (List α × α) (fun (l, x) => x ∈ l) where
+  enum _ leafSize := do
+    let x ← Basalt.ArbitrarySized.arbitrarySized leafSize
+    let l : List α ← Basalt.ArbitrarySized.arbitrarySized leafSize
+    let i ← chooseNat 0 l.length (Nat.zero_le _)
+    pure (l.take i ++ x :: l.drop i, x)
+
+/-- An element of a known list, each position alike. -/
+instance instBacktrackGenForMem {α : Type} {l : List α} : BacktrackGenFor α (fun x => x ∈ l) where
+  gen _ _ := if 0 < l.length then do
+      let i ← chooseNat 0 (l.length - 1) (Nat.zero_le _)
+      match l[i]? with
+      | some x => pure x
+      | none => Specimen.refute
+    else Specimen.refute
+
+instance instEnumForMem {α : Type} {l : List α} : EnumFor α (fun x => x ∈ l) where
+  enum _ _ := if 0 < l.length then do
+      let i ← chooseNat 0 (l.length - 1) (Nat.zero_le _)
+      match l[i]? with
+      | some x => pure x
+      | none => Specimen.refute
+    else Specimen.refute
+
