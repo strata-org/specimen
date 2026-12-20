@@ -198,17 +198,16 @@ initialize specimenCheckSoundHook.set <| some fun gens checkers sounds => do
   -- A budget, so that a checker `check_hyps` cannot read in reasonable time fails rather than stalls
   -- the derivation: the generators that need its law then fail, and the rest go on.
   let budget := ((← IO.getEnv "SPECIMEN_CHECK_HEARTBEATS").bind String.toNat?).getD 2000000
-  try
+  provingLaw m!"specimen.emitSound: checkers {", ".intercalate (checkers.toList.map (toString ·.1))} \
+      not proved sound"
+      (onFail := fun e => do
+        reportTacticTimes "checkSound (failed)"
+        timerLog s!"    checkSound error: {(← e.toMessageData.toString).take 1500}") do
     if Lean.Option.get (← getOptions) specimen.parallelProofs && (← IO.getEnv "SPECIMEN_PAR_NO_CHECK").isNone then
       if ← proveCheckSoundParallel checkers facts (gens.map fun (w, r, is) => (w, r, is.toArray)) then
         return
     liftTermElabM <| Core.withCurrHeartbeats <|
       withTheReader Core.Context (fun c => { c with maxHeartbeats := budget * 1000 }) <|
       proveCheckSound checkers facts (gens.map fun (w, r, is) => (w, r, is.toArray))
-  catch e =>
-    reportTacticTimes "checkSound (failed)"
-    timerLog s!"    checkSound error: {(← e.toMessageData.toString).take 1500}"
-    logUnprovedLaw m!"specimen.emitSound: checkers {", ".intercalate (checkers.toList.map (toString ·.1))} \
-      not proved sound: {e.toMessageData}"
 
 end Specimen.Correctness
