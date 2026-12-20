@@ -188,10 +188,7 @@ partial def compilePattern (explicit : Explicit) (p : Pattern) : MetaM (TSyntax 
 
 
 /-- Names a pattern binds. -/
-partial def patternVars : Pattern → List Name
-  | .UnknownPattern u => [u]
-  | .CtorPattern _ args => args.flatMap patternVars
-  | .LitPattern _ => []
+def patternVars : Pattern → List Name := varsInPattern
 
 /-- Whether `c` is the only constructor of its type. -/
 private def soleCtor (env : Environment) (c : Name) : Bool :=
