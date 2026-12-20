@@ -223,6 +223,7 @@ def siteFinite (dep : SpecKey → MetaM SearchFinite) (key : SpecKey) (args : Li
     MetaM Bool := do
   if (← dep key).finite then return true
   unless ← hasTypeParams key.inductiveName do return false
+  let key := if key.deriveSort == .Generator then { key with deriveSort := .Enumerator } else key
   hasTotalInstanceAt key args
 
 private def finiteStep (dep : SpecKey → MetaM SearchFinite) : ScheduleStep → MetaM Bool
@@ -245,9 +246,10 @@ def finiteness : ModeProperty SearchFinite where
   name := `finite
   unknown := ⟨true⟩
   -- a check of a non-relation (`k ≤ k'`) uses its `Decidable`; a mode with its own instance is
-  -- finite iff that instance is total
+  -- finite iff that instance is total (a generator's as its enumerator's)
   given k := do
     if k.deriveSort == .Checker && !(← isInductive k.inductiveName) then return ⟨true⟩
+    let k := if k.deriveSort == .Generator then { k with deriveSort := .Enumerator } else k
     return ⟨← hasTotalInstance k⟩
   failed := ⟨false⟩
   sched dep schedule := return ⟨← schedule.1.allM (finiteStep dep)⟩

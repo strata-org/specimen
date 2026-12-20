@@ -5,6 +5,9 @@ import Specimen.Basalt
 import Specimen.Correctness.GenInterpSPMF
 import SpecimenTest.Correctness.StlcMeasures
 
+-- These proofs follow the fuelled generator's code.
+set_option specimen.emitTotal false
+
 /-!
 # The derived `typing` generator, as one generic interpreter
 

@@ -926,6 +926,17 @@ def unfoldThen (eqDef : Ident) (t : TSyntax `tactic) (atH : Bool := false) : Ter
       (rw [$eqDef:ident]
        $t:tactic))
 
+/-- The value a rule draws for the conclusion's argument `k?`, when that argument is an output the
+    rule names `.Unknown v` and `v` is among its draws. -/
+def outputDraw? (outIdxs : List Nat) (outs : List ConstructorExpr) (draws : List Name) :
+    Option Nat → Option Name
+  | none => none
+  | some k => match outIdxs.idxOf? k with
+    | none => none
+    | some p => match outs[p]? with
+      | some (.Unknown v) => draws.find? (·.toString == v.toString)
+      | _ => none
+
 /-- A member's (←) by structural recursion on the derivation, each constructor its rule's place in
     the tree, and its cases for `mprByRec`. A constructor's fields that the rule searches for are
     named as the rule names them, so that each is the search's witness. -/
@@ -937,17 +948,32 @@ def mprCmd (arity : Name → Nat) (m : Member) (x : MemberStx) (dv : List Name) 
   let mut cases : Array RecCase := #[]
   for h : i in [:ctors.size] do
     let draws := searchedVars ((items[i]?.map (·.2.1)).getD [])
+    let outs := (items[i]?.map (·.2.2)).getD []
     let ci ← getConstInfoCtor ctors[i]
-    let named ← forallTelescopeReducing ci.type fun xs _ => xs.toList.zipIdx.mapM fun (x, j) => do
-      if j < ci.numParams then return none
-      let n ← x.fvarId!.getUserName
-      return draws.find? (·.toString == (n.appendAfter s!"_r{i}").toString)
+    -- each field's name and the conclusion argument it is, if it is one
+    let fields ← forallTelescopeReducing ci.type fun xs concl => do
+      let cargs := concl.getAppArgs
+      xs.toList.zipIdx.mapM fun (x, j) => do
+        return (j, ← x.fvarId!.getUserName, (List.range cargs.size).find? fun k => cargs[k]! == x)
+    let named := fields.map fun (j, n, _) =>
+      if j < ci.numParams then none
+      else draws.find? (·.toString == (n.appendAfter s!"_r{i}").toString)
+    -- A parameter cannot be named in the pattern. When it is an output a generator's schedule (read as
+    -- an enumerator's under `preferTotal`) draws, under the output's name, that draw is the output.
+    let aliases := fields.filterMap fun (j, _, k?) =>
+      if j < ci.numParams then
+        (outputDraw? m.key.outputIndices outs draws k?).bind fun v =>
+          (k?.bind (m.args[·]?)).map fun o => (v, o)
+      else none
     let pats ← named.mapM fun | some v => `($(mkIdent v):ident) | none => `(_)
+    let named := named.zipIdx.map fun (v?, j) => v? <|> (fields[j]?.bind fun (_, _, k?) =>
+      aliases.find? (fun (_, o) => (k?.bind (m.args[·]?)) == some o) |>.map (·.1))
     let t ← bwdTrees arity m.enum dv trees i (named.filterMap id)
     let tIH ← bwdTrees arity m.enum dv trees i (named.filterMap id) (ih := true)
     cases := cases.push { names := named, script := ← unfoldThen x.eqDef tIH }
-    alts := alts.push (← `(Lean.Parser.Term.matchAltExpr| | @$(mkIdent ctors[i]) $(pats.toArray)* => by
-      $(← unfoldThen x.eqDef t):tactic))
+    let mut rhs : Term ← `(by $(← unfoldThen x.eqDef t):tactic)
+    for (v, o) in aliases do rhs ← `(let $(mkIdent v) := $(mkIdent o); $rhs)
+    alts := alts.push (← `(Lean.Parser.Term.matchAltExpr| | @$(mkIdent ctors[i]) $(pats.toArray)* => $rhs))
   let mut bs := x.lawBinders
   for (o, ty) in m.outputs do
     bs := bs.push (← `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent o) : $ty)))
@@ -1483,19 +1509,33 @@ def modeName (key : SpecKey) : MessageData := m!"{key.inductiveName}{key.outputI
 def sortName (enum : Bool) : String := if enum then "enumerator" else "checker"
 
 /-- The component's checkers and enumerators that may get total workers, with their rules and
-    binders. -/
+    binders. Under `specimen.preferTotal` a generator's mode is read as an enumerator's: the same
+    program, whose `TotalFor` callers draw from. -/
 def collectMembers (comp : Array (SpecKey × Name × InductiveSchedule))
     (siblings : List (Name × List Nat × Name × DeriveSort)) : CommandElabM (Array Member) := do
   let env ← getEnv
   let ns ← getCurrNamespace
   let mut ms : Array Member := #[]
   for (key, w, indSched) in comp do
-    let enum := key.deriveSort == .Enumerator
+    let gen := key.deriveSort == .Generator && specimen.preferTotal.get (← getOptions)
+    let enum := key.deriveSort == .Enumerator || gen
     if !(enum || key.deriveSort == .Checker) || indSched.alreadyExists then continue
+    -- a mode that already has a total producer, from its enumerator say
+    if gen then
+      if ← liftTermElabM (Specimen.hasTotalInstance { key with deriveSort := .Enumerator }) then continue
     -- derived already, on demand for an earlier component
     if env.contains (ns ++ lawName w enum) || env.contains (lawName w enum) then continue
     -- a relation that is a definition (`LT.lt`) is derived through what it unfolds to
     let some (.inductInfo indInfo) := env.find? key.inductiveName | continue
+    -- An enumerator's values live in its monad `Gₘ : Type → Type`: a relation with an argument whose
+    -- type is in `Sort u`, so possibly a proposition (`Eq`'s `a b : α`), cannot have one. An argument
+    -- `p : Prop` is not such a one (its type, `Prop`, is in `Type`); `modeBinders` turns it down, for
+    -- checkers too.
+    if enum then
+      let sortParam ← liftTermElabM <| forallTelescopeReducing indInfo.type fun xs _ => xs.anyM fun x => do
+        return !(← instantiateLevelMVars (← getLevel (← inferType x))).isNeverZero
+      if sortParam then
+        report m!"{modeName key}: no total {sortName enum} (an argument whose type is in `Sort u`, not `Type u`)"; continue
     let rewrite (steps : List ScheduleStep) := (rewriteMutualCalls steps siblings).map fun
       | .Check (.Rec _ args) pol => .Check (.Rec w args) pol
       | .SuchThat vs (.Rec _ args) ps => .SuchThat vs (.Rec w args) ps
