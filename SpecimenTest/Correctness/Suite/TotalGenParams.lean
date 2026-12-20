@@ -40,6 +40,23 @@ derive_mutual generator (fun n => ∃ c, HasColor c n), generator (∃ n, Painte
 #guard_msgs (drop info) in
 derive_mutual enumerator (fun a => ∃ b, Eq a b)
 
+/-! A relation with an argument `p : Prop` has no total worker either, for its own reason: a total worker
+    takes no proposition as a parameter (`modeBinders`). -/
+inductive Tagged : Prop → Nat → Prop where
+  | zero (p : Prop) : Tagged p 0
+  | one (p : Prop) : Tagged p 1
+
+/--
+info: specimen.emitTotal: finiteness round 1: 0 found infinite, 0 to check, 0 re-derived so far
+---
+info: Suite.TotalGenParams.Tagged[1]: no total enumerator (has a proposition parameter)
+---
+info:   ● [enumerator] fun a => ∃ b, Suite.TotalGenParams.Tagged a b (2 base, 0 rec)
+-/
+#guard_msgs in
+set_option specimen.reportTotal true in
+derive_mutual enumerator (fun p => ∃ n, Tagged p n)
+
 end Suite.TotalGenParams
 
 open Lean Elab Command in
