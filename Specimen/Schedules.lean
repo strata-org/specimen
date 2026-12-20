@@ -91,6 +91,12 @@ inductive ScheduleStep
   | Match : Explicit → Name → Pattern → ScheduleStep
   deriving Repr, BEq
 
+/-- Names that a pattern binds. -/
+partial def varsInPattern : Pattern → List Name
+  | .UnknownPattern n => [n]
+  | .CtorPattern _ args => args.flatMap varsInPattern
+  | .LitPattern _ => []
+
 /-- Pretty-print a ConstructorExpr in readable form -/
 partial def ppConstructorExpr : ConstructorExpr → String
   | .Unknown name => name.toString
