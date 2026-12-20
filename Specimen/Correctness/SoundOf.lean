@@ -478,15 +478,13 @@ initialize specimenSoundHook.set <| some fun gens sounds => do
   let tagged := (specimenSoundExt.getState (← getEnv)).toArray
   let facts : Array Term := (sounds ++ tagged).map fun n => ⟨mkNode ``Lean.Parser.Term.explicit
     #[mkAtom "@", mkIdent n]⟩
-  try
+  provingLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved sound"
+      (onFail := fun e => do
+        timerLog s!"    sound error: {(← e.toMessageData.toString).take 1500}") do
     let items := gens.map fun (w, r, is) => (w, r, is.toArray)
     if Lean.Option.get (← getOptions) specimen.parallelProofs then
       if ← proveSoundParallel items facts then return
     liftTermElabM <| proveSound items facts
-  catch e =>
-    timerLog s!"    sound error: {(← e.toMessageData.toString).take 1500}"
-    logUnprovedLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved \
-      sound: {e.toMessageData}"
 
 syntax soundItem := ident " for " ident " outputs " "[" num,* "]"
 syntax "#specimen_sound " "[" soundItem,* "]" (" using " "[" term,* "]")? : command
