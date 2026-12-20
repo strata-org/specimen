@@ -14,6 +14,30 @@ inductive Permutation : List Nat → List Nat → Prop where
   | PermSwap : ∀ (x y : Nat) (l : List Nat), Permutation (y :: x :: l) (x :: y :: l)
   | PermTrans : ∀ (l l' l'' : List Nat), Permutation l l' → Permutation l' l'' → Permutation l l''
 
+-- Totality scoring changes the order of PermSwap's equality checks.
+open Lean Elab Command Schedules in
+run_cmd do
+  let checker : SpecKey := {
+    inductiveName := ``Permutation
+    outputIndices := []
+    deriveSort := .Checker
+  }
+  let generator : SpecKey := { checker with outputIndices := [0], deriveSort := .Generator }
+  for (total, expected) in [(false, [`l, `y, `x]), (true, [`y, `l, `x])] do
+    let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
+    withScope (fun sc => { sc with opts := specimen.emitTotal.set sc.opts total }) do
+      liftTermElabM do
+        discard <| deriveBestInductiveSchedule generator memo (provisionalInvention := false)
+        discard <| deriveBestInductiveSchedule checker memo (provisionalInvention := false)
+    let some (.done entry) := (← memo.get)[checker]? | throwError "no permutation checker"
+    let some (_, (steps, _)) := entry.baseSchedules.find? (fun r => r.1 == ``Permutation.PermSwap)
+      | throwError "no PermSwap schedule"
+    let order := steps.filterMap fun
+      | .Check (.NonRec (rel, [_, _, .Unknown rhs])) true => if rel == ``Eq then some rhs else none
+      | _ => none
+    unless order == expected do
+      throwError "PermSwap equality order with emitTotal = {total}: {order}, expected {expected}"
+
 set_option specimen.emitSound true in
 set_option specimen.emitComplete true in
 set_option specimen.deferComplete true in
