@@ -207,6 +207,8 @@ import SpecimenTest.EmitSoundFlagsTest
 -- a finite type larger than `specimen.finiteTypeLimit` is unbounded for a total worker
 import SpecimenTest.FiniteTypeLimitTest
 import SpecimenTest.TotalFallbackClassTest
+-- match trees with Plausible emission, compared with the flat lists at runtime
+import SpecimenTest.MatchTrieFlagOffTest
 import SpecimenTest.InventsOutputTest
 import SpecimenTest.TotalPreferenceTest
 import SpecimenTest.SettleModesTest

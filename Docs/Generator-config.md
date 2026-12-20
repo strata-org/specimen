@@ -237,6 +237,19 @@ weight function or to `specimen.weightModifier`. Each rule is weighted at the fi
 clamped to at least 1, so every rule stays reachable, and `run_holds` holds whatever the weights are.
 Passing the caller's size as a weight-only hint would restore the size lever; it is not implemented.
 
+### Match trees: `specimen.matchTrees`
+
+With `specimen.matchTrees` (off by default), `derive_mutual` joins the leading input matches of a mode's
+rules into one `match` per input, a decision tree, instead of testing each rule's pattern in turn. The
+rules and their weights are the same; only how the applicable ones are found changes. It works with and
+without `specimen.emitBasalt`, and does not reach `derive_generator` or `derive_checker`.
+
+A mode keeps its flat list of rules when the tree would not help: no rule's input pattern splits (nothing to
+decide), the tree would have more than 8 times as many entries as there are rules, or the split is on a
+structure's fields (the tree does not split below a structure's constructor, so a relation over a
+structure, like `KVT.Lookup` in the suite, sees no change). Setting the option and seeing the same code
+is therefore normal for such a relation.
+
 ### Controlling the distribution
 
 The size parameter is capturing one aspect of the *distribution* of values that a generator produces. 

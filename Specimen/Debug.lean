@@ -218,6 +218,11 @@ register_option specimen.preferTotal : Bool := {
   descr := "draw a generator's premises that have total producers from them (TotalFor.run), not from their sized generators"
 }
 
+register_option specimen.matchTrees : Bool := {
+  defValue := false
+  descr := "for `derive_mutual`, join the derived checkers', enumerators' and generators' leading input matches into one `match` per input (the total workers' decision tree), the sort's combinator per arm, each size pool as today"
+}
+
 /-- For Specimen's own tests: the law of each total checker (`W.dec_iff`) gets a proof that fails, as a
     bug in the emitted proofs would make it, to test that the fallback to the fuelled worker warns. -/
 register_option specimen.testBreakTotalLaw : Bool := {
