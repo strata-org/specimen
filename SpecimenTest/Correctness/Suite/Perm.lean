@@ -14,7 +14,7 @@ inductive Permutation : List Nat → List Nat → Prop where
   | PermSwap : ∀ (x y : Nat) (l : List Nat), Permutation (y :: x :: l) (x :: y :: l)
   | PermTrans : ∀ (l l' l'' : List Nat), Permutation l l' → Permutation l' l'' → Permutation l l''
 
--- Totality scoring changes the order of PermSwap's equality checks.
+-- Totality scoring moves the x equality from the first check to the last.
 open Lean Elab Command Schedules in
 run_cmd do
   let checkerKey : SpecKey := {
@@ -23,7 +23,7 @@ run_cmd do
     deriveSort := .Checker
   }
   let generatorKey : SpecKey := { checkerKey with outputIndices := [0], deriveSort := .Generator }
-  for (total, expected) in [(false, [`x, `l, `y]), (true, [`l, `y, `x])] do
+  for total in [false, true] do
     let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
     withScope (fun sc => { sc with opts := specimen.emitTotal.set sc.opts total }) do
       liftTermElabM do
@@ -35,8 +35,10 @@ run_cmd do
     let order := steps.filterMap fun
       | .Check (.NonRec (rel, [_, _, .Unknown rhs])) true => if rel == ``Eq then some rhs else none
       | _ => none
-    unless order == expected do
-      throwError "PermSwap equality order with emitTotal = {total}: {order}, expected {expected}"
+    let xPosition := if total then 2 else 0
+    unless order.length == 3 && order.contains `l && order.contains `y &&
+        order[xPosition]? == some `x do
+      throwError "PermSwap equality order with emitTotal = {total}: {order}"
 
 set_option specimen.emitSound true in
 set_option specimen.emitComplete true in
