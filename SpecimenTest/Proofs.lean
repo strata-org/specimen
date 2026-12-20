@@ -4,6 +4,10 @@
 
 -- The generator interpreter at `SPMF`, soundness and completeness, and the `Ev` generator proved
 -- complete through it
+-- Soundness and completeness of derived producers, and `worker%`
+import Specimen.Correctness
+import SpecimenTest.Correctness.DerivedCheckerSoundness
+import SpecimenTest.Correctness.WorkerScopeTest
 import Specimen.Correctness.GenInterpSPMF
 import Specimen.Correctness.LeafSPMF
 import Specimen.Correctness.EvGenSPMF
@@ -30,13 +34,20 @@ import SpecimenTest.Correctness.DerivedSearchLaw
 -- Size as the measure, for two generators in the emitted shape; and the opt-in soundness leaf
 import Specimen.Correctness.SizeMeasureExamples
 import Specimen.Correctness.WalkSGenSelf
--- Proofs derive_mutual emits (`specimen.emitSound`): the commands' tests
+-- Proofs derive_mutual emits (`specimen.emitSound`, `specimen.emitComplete`): the commands' tests (the
+-- suite of relations derived with every law proved, `SpecimenTest.Correctness.Suite`, is built
+-- module by module, `lakefile.toml`)
 import SpecimenTest.Correctness.CheckNegTest
 import SpecimenTest.Correctness.CheckSearchTest
 import SpecimenTest.Correctness.CheckSoundTest
+import SpecimenTest.Correctness.CompleteOfTest
+import SpecimenTest.Correctness.CompleteOfTest2
+import SpecimenTest.Correctness.CompleteOfTest4
+import SpecimenTest.Correctness.EmitCompleteUnprovedTest
 import SpecimenTest.Correctness.EmitSoundTest
 import SpecimenTest.Correctness.EmitSoundUnprovedTest
 import SpecimenTest.Correctness.DeferSound.ReplayAgain
+import SpecimenTest.Correctness.DeferComplete.ReplayThird
 import SpecimenTest.Correctness.SearchFindsTest
 import SpecimenTest.Correctness.SearchPolyTest
 import SpecimenTest.Correctness.SizeSplitTest
