@@ -55,3 +55,17 @@ run_cmd liftTermElabM do
       throwError "the checker did not score the recursively invented output as fabrication"
 
 end SpecimenTest.InventsOutput
+
+-- Pin the totality preference even when lower scoring terms favor the unbounded checker schedule.
+run_cmd liftTermElabM do
+  let key : SpecKey := { inductiveName := ``Nat.le, outputIndices := [], deriveSort := .Checker }
+  for total in [false, true] do
+    withOptions (fun opts => specimen.emitTotal.set opts total) do
+      let free ← Scoring.budgetAwareStepScorer key {} {}
+        (.Unconstrained `n (.NonRec (``Nat, [])) .Enumerator)
+      let bounded ← Scoring.budgetAwareStepScorer key {} {}
+        (.Check (.NonRec (``Nat.le, [.Unknown `a, .Unknown `b])) true)
+      let bounded := { bounded with selectivity := 1 }
+      let expected := if total then Ordering.lt else Ordering.gt
+      unless compare bounded free == expected do
+        throwError "checker schedule preference changed with emitTotal = {total}"
