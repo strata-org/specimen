@@ -17,19 +17,19 @@ inductive Permutation : List Nat → List Nat → Prop where
 -- Totality scoring changes the order of PermSwap's equality checks.
 open Lean Elab Command Schedules in
 run_cmd do
-  let checker : SpecKey := {
+  let checkerKey : SpecKey := {
     inductiveName := ``Permutation
     outputIndices := []
     deriveSort := .Checker
   }
-  let generator : SpecKey := { checker with outputIndices := [0], deriveSort := .Generator }
+  let generatorKey : SpecKey := { checkerKey with outputIndices := [0], deriveSort := .Generator }
   for (total, expected) in [(false, [`l, `y, `x]), (true, [`y, `l, `x])] do
     let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
     withScope (fun sc => { sc with opts := specimen.emitTotal.set sc.opts total }) do
       liftTermElabM do
-        discard <| deriveBestInductiveSchedule generator memo (provisionalInvention := false)
-        discard <| deriveBestInductiveSchedule checker memo (provisionalInvention := false)
-    let some (.done entry) := (← memo.get)[checker]? | throwError "no permutation checker"
+        discard <| deriveBestInductiveSchedule generatorKey memo (provisionalInvention := false)
+        discard <| deriveBestInductiveSchedule checkerKey memo (provisionalInvention := false)
+    let some (.done entry) := (← memo.get)[checkerKey]? | throwError "no permutation checker"
     let some (_, (steps, _)) := entry.baseSchedules.find? (fun r => r.1 == ``Permutation.PermSwap)
       | throwError "no PermSwap schedule"
     let order := steps.filterMap fun
