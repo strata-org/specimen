@@ -555,18 +555,12 @@ mutual
 
 end
 
-/-- Whether `v` occurs exactly once across `hyp`'s arguments. -/
-private def occursOnce (v : Name) (hyp : HypothesisExpr) : Bool :=
-  ((hyp.2.flatMap varsInConstructorExpr).filter (· == v)).length == 1
-
 /-- Under `specimen.preferTotal`, whether the premise `hyp`, searched for its argument `v`, has a
     total producer (`TotalFor`). A generator then draws `v` from it. -/
 def totalPremise (v : Name) (hyp : HypothesisExpr) : TermElabM Bool := do
   unless Lean.Option.get (← getOptions) specimen.preferTotal do return false
   unless Lean.Option.get (← getOptions) specimen.emitTotal do return false
-  let some i := hyp.2.idxOf? (.Unknown v) | return false
-  unless occursOnce v hyp do return false
-  Specimen.hasTotalInstanceAt { inductiveName := hyp.1, outputIndices := [i], deriveSort := .Enumerator } hyp.2
+  Specimen.hasTotalDraw [v] hyp
 
 /-- Under `specimen.preferTotal`, for a premise `hyp` searched for several arguments `vs`: if it has a
     total producer of their tuple, returns the variables in argument order, the tuple's type, and
@@ -575,15 +569,15 @@ def totalPremiseMulti (vs : List (Name × Option ConstructorExpr)) (hyp : Hypoth
     TermElabM (Option (List (Name × Option ConstructorExpr) × ConstructorExpr × HypothesisExpr)) := do
   unless Lean.Option.get (← getOptions) specimen.preferTotal do return none
   unless Lean.Option.get (← getOptions) specimen.emitTotal do return none
+  -- (the positions, and the instance, as the scoring of the schedule asked: `Specimen.hasTotalDraw`)
+  unless ← Specimen.hasTotalDraw (vs.map (·.1)) hyp do return none
+  let some is := Specimen.totalDrawIndices (vs.map (·.1)) hyp | return none
+  -- and each variable's type, which the tuple's type is built from
   let mut pos : List (Nat × Name × ConstructorExpr) := []
-  for (v, ty?) in vs do
-    let some i := hyp.2.idxOf? (.Unknown v) | return none
-    unless occursOnce v hyp do return none
+  for ((v, ty?), i) in vs.zip is do
     let some ty := ty? | return none
     pos := pos ++ [(i, v, ty)]
   pos := pos.mergeSort fun a b => a.1 ≤ b.1
-  unless ← Specimen.hasTotalInstanceAt
-      { inductiveName := hyp.1, outputIndices := pos.map (·.1), deriveSort := .Enumerator } hyp.2 do return none
   let n := pos.length
   -- The `k`th of the `n` components of the right-nested tuple `p`.
   let proj (k : Nat) : ConstructorExpr := Id.run do

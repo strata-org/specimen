@@ -110,6 +110,55 @@ instance {n : Nat} : EnumForSearch Nat (fun x => x < n) := ⟨fun _ _ => by
     (if 0 < n then chooseNat 0 (n - 1) else Specimen.refute)
   walk⟩
 
+/-! ## Bounds on a natural number: what a checker's search for one establishes -/
+
+theorem natGe_searchFinds (n s l : Nat) :
+    SearchFinds (EnumFor.enum (P := fun x => n ≤ x) (G := Search) s l)
+      (EnumFor.enum (P := fun x => n ≤ x) (G := SGen) s l) := by
+  show SearchFinds (do let k ← chooseNat 0 l; pure (n + k) : Search Nat) (do let k ← chooseNat 0 l; pure (n + k))
+  walk
+
+theorem natGt_searchFinds (n s l : Nat) :
+    SearchFinds (EnumFor.enum (P := fun x => n < x) (G := Search) s l)
+      (EnumFor.enum (P := fun x => n < x) (G := SGen) s l) := by
+  show SearchFinds (do let k ← chooseNat 0 l; pure (n + 1 + k) : Search Nat)
+    (do let k ← chooseNat 0 l; pure (n + 1 + k))
+  walk
+
+theorem natLe_searchFinds (n s l : Nat) :
+    SearchFinds (EnumFor.enum (P := fun x => x ≤ n) (G := Search) s l)
+      (EnumFor.enum (P := fun x => x ≤ n) (G := SGen) s l) := by
+  show SearchFinds (chooseNat 0 n : Search Nat) (chooseNat 0 n)
+  walk
+
+theorem natLt_searchFinds (n s l : Nat) :
+    SearchFinds (EnumFor.enum (P := fun x => x < n) (G := Search) s l)
+      (EnumFor.enum (P := fun x => x < n) (G := SGen) s l) := by
+  show SearchFinds (if 0 < n then chooseNat 0 (n - 1) else Specimen.refute : Search Nat)
+    (if 0 < n then chooseNat 0 (n - 1) else Specimen.refute)
+  walk
+
+/-- A checker's search for a value above a bound accepts only one the rest of the check accepts. -/
+@[specimen_sound] theorem natGe_search_accepts {n s l : Nat} {k : Nat → Except Plausible.GenError Bool}
+    (h : Specimen.CheckerSearch.search (P := fun x => n ≤ x) s l k = .ok true) :
+    ∃ x, n ≤ x ∧ k x = .ok true :=
+  search_accepts (natGe_searchFinds n s l) (natGe_enum n s l) h
+
+@[specimen_sound] theorem natGt_search_accepts {n s l : Nat} {k : Nat → Except Plausible.GenError Bool}
+    (h : Specimen.CheckerSearch.search (P := fun x => n < x) s l k = .ok true) :
+    ∃ x, n < x ∧ k x = .ok true :=
+  search_accepts (natGt_searchFinds n s l) (natGt_enum n s l) h
+
+@[specimen_sound] theorem natLe_search_accepts {n s l : Nat} {k : Nat → Except Plausible.GenError Bool}
+    (h : Specimen.CheckerSearch.search (P := fun x => x ≤ n) s l k = .ok true) :
+    ∃ x, x ≤ n ∧ k x = .ok true :=
+  search_accepts (natLe_searchFinds n s l) (natLe_enum n s l) h
+
+@[specimen_sound] theorem natLt_search_accepts {n s l : Nat} {k : Nat → Except Plausible.GenError Bool}
+    (h : Specimen.CheckerSearch.search (P := fun x => x < n) s l k = .ok true) :
+    ∃ x, x < n ∧ k x = .ok true :=
+  search_accepts (natLt_searchFinds n s l) (natLt_enum n s l) h
+
 end NatBounds
 
 

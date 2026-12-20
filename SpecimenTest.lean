@@ -209,6 +209,7 @@ import SpecimenTest.FiniteTypeLimitTest
 import SpecimenTest.TotalFallbackClassTest
 -- match trees with Plausible emission, compared with the flat lists at runtime
 import SpecimenTest.MatchTrieFlagOffTest
+import SpecimenTest.BoundedIndexTest
 import SpecimenTest.InventsOutputTest
 import SpecimenTest.TotalPreferenceTest
 import SpecimenTest.SettleModesTest
