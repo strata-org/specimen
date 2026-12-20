@@ -35,7 +35,8 @@ theorem expect_searchWith_meanLeW (F W : A → ℝ≥0∞) (c : ℝ≥0∞) : �
     split
     · simp only [expect_finish_succ]; exact zero_le
     next g rest heq =>
-      have hg : MeanLeW (g ()) F W c := hall _ (pickDrop_mem heq)
+      -- The pair given: left to unification, `?p.2 () =?= g ()` exhausts the heartbeats.
+      have hg : MeanLeW (g ()) F W c := hall (_, g) (pickDrop_mem heq)
       have hrest : ∀ q ∈ rest, MeanLeW (q.2 ()) F W c := fun q hq => hall q (pickDrop_rest_sub heq q hq)
       let R (F : A → ℝ≥0∞) : Option (Except Specimen.Exhaustion A) → ℝ≥0∞ := fun o => match o with
         | some (.ok _) => 0
@@ -218,9 +219,11 @@ syntax "mean_step" : tactic
 macro_rules
   | `(tactic| mean_step) => `(tactic| first
       | with_reducible exact Specimen.Correctness.meanLeW_truncations
-      | exact Specimen.Correctness.meanLeW_of_zero (Specimen.Correctness.sexpect_outOfFuel _)
-      | exact Specimen.Correctness.meanLeW_of_zero (Specimen.Correctness.sexpect_inconclusive _)
-      | exact Specimen.Correctness.meanLeW_of_zero (Specimen.Correctness.sexpect_refute _)
+      -- reducibly: the failures are abbreviations, and telling one apart from another generator
+      -- (`pure 1`) by unfolding both exhausts the heartbeats
+      | with_reducible exact Specimen.Correctness.meanLeW_of_zero (Specimen.Correctness.sexpect_outOfFuel _)
+      | with_reducible exact Specimen.Correctness.meanLeW_of_zero (Specimen.Correctness.sexpect_inconclusive _)
+      | with_reducible exact Specimen.Correctness.meanLeW_of_zero (Specimen.Correctness.sexpect_refute _)
       | (with_reducible refine Specimen.Correctness.meanLeW_backtrack ?_
          simp only [List.filterMap_cons, List.filterMap_nil, Bool.false_eq_true, ↓reduceIte, Bool.or_self,
            List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq, List.not_mem_nil,
