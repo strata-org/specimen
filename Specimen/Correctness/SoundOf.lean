@@ -312,9 +312,9 @@ def factProducerInstances (fact : Name) : MetaM (Array Name) := do
   let some ci := (← getEnv).find? fact | return #[]
   ci.type.getUsedConstants.filterM isProducerInstance
 
-/-- The constants the code of workers `ws` can reach: those their definitions name, through their
-auxiliary definitions (`W.body`, …) and the definitions of the producer instances they call (an
-instance defined by another, whose facts then apply to it). -/
+/-- The constants reachable from workers `ws` through their definitions, worker auxiliaries
+(`W.body`, …), and definitions whose type is a producer class. Following producer-class
+helpers reaches the inner instances whose tagged facts may be needed. -/
 def workersUsedConstants (ws : Array Name) : MetaM NameSet := do
   let env ← getEnv
   let mut seen : NameSet := {}
@@ -569,21 +569,19 @@ initialize specimenSoundHook.set <| some fun gens sounds => do
     if Lean.Option.get (← getOptions) specimen.parallelProofs then
       if ← proveSoundParallel items facts then return
     liftTermElabM <| proveSound items facts
-  let saved ← get
-  try attempt relevant
-  catch e =>
-    -- `relevantTaggedFacts` follows the workers and any definition whose type is a producer class (an
-    -- instance, or a helper that one calls). A producer reached by another route is not seen, and its
-    -- facts are left out: with the facts restricted a proof can fail that would succeed, slowly, with
-    -- all of them. Try those before calling the law unproved.
-    let failure := e
-    set saved
-    try
-      if relevant.size < all.size then attempt all else throw failure
-    catch e' =>
-      timerLog s!"    sound error: {(← e'.toMessageData.toString).take 1500}"
-      logUnprovedLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved \
-        sound: {e'.toMessageData}"
+  provingLaw m!"specimen.emitSound: {", ".intercalate (gens.toList.map (toString ·.1))} not proved sound"
+      (onFail := fun e => do
+        timerLog s!"    sound error: {(← e.toMessageData.toString).take 1500}") do
+    if relevant.size == all.size then
+      attempt relevant
+    else
+      -- A producer reached through a definition of a different type can be missed by the
+      -- dependency walk. Retry with all tagged facts, retaining the final attempt's diagnostics.
+      let saved ← get
+      try attempt relevant
+      catch _ =>
+        set saved
+        attempt all
 
 syntax soundItem := ident " for " ident " outputs " "[" num,* "]"
 syntax "#specimen_sound " "[" soundItem,* "]" (" using " "[" term,* "]")? : command
