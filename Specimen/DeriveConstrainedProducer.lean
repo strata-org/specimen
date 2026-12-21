@@ -13,6 +13,7 @@ import Specimen.PatternCoverage
 import Specimen.Rejections
 import Specimen.Utils
 import Specimen.Debug
+import Specimen.Fundep
 import Specimen.DeriveFloors
 import Specimen.DeriveTotal
 import Specimen.ScoringInversion
@@ -435,6 +436,80 @@ def computeDelegableVars (hypExprs : Array Expr) (outputNames : List Name)
     delegableByHyp := delegableByHyp.push delegableHere
   return delegableByHyp
 
+/-- `specimen.fundep`: the variables of a generator's rule that its inputs determine: those of the
+    conclusion's inputs, then the dependents of every premise (other than the `skip`th) with a
+    declared dependency (`Fundep.depsOf`) whose determinants are determined, to a fixpoint. -/
+private def fundepDetermined (hyps : Array (Expr × List Specimen.Fundep.Dep)) (init : Std.HashSet FVarId)
+    (skip : Nat) : Std.HashSet FVarId := Id.run do
+  let mut bound := init
+  let mut changed := true
+  while changed do
+    changed := false
+    for h : k in [:hyps.size] do
+      if k == skip then continue
+      let (hyp, deps) := hyps[k]
+      let args := hyp.getAppArgs
+      for d in deps do
+        let det := d.determinants.all fun i =>
+          (args[i]?.map fun a => (Lean.collectFVars {} a).fvarIds.all bound.contains).getD false
+        unless det do continue
+        for j in d.dependents do
+          for f in (Lean.collectFVars {} (args[j]?.getD (.sort .zero))).fvarIds do
+            unless bound.contains f do
+              bound := bound.insert f
+              changed := true
+  return bound
+
+/-- `specimen.fundep`: in a generator's rule, a premise `R a…` with a declared dependency
+    (`Fundep.depsOf`) whose determinants are determined (`fundepDetermined`, by the inputs and the
+    other premises) has each argument it fixes exactly replaced by a fresh variable `v`, with a premise
+    `a = id v` added, when the other premises determine `a` too, or (`specimen.fundepUnbound`) when
+    `a` is a pattern rather than a variable. The scheduler can then only bind `v` from `R` (the `id`
+    keeps the equality from producing it), so `R` is called with the dependent position as an output
+    and the original is checked, or matched, after. A dependent the premise alone determines, a plain
+    variable, needs no rewrite: `R` produces it. -/
+def fundepRewrite (hyps : Array Expr) (concl : Expr) (outputIndices : List Nat)
+    (fresh : List (Name × Expr)) : MetaM (Array Expr × List (Name × Expr) × LocalContext) := do
+  let cargs := concl.getAppArgs
+  let mut init : Std.HashSet FVarId := {}
+  for h : i in [:cargs.size] do
+    unless outputIndices.contains i do
+      for f in (Lean.collectFVars {} (cargs[i]'h.2.1)).fvarIds do init := init.insert f
+  let withDeps ← hyps.mapM fun hyp => do
+    match hyp.getAppFn.constName? with
+    | some rel => return (hyp, ← Specimen.Fundep.depsOf rel)
+    | none => return (hyp, [])
+  let unbound := specimen.fundepUnbound.get (← getOptions)
+  let mut lctx ← getLCtx
+  let mut out := hyps
+  let mut eqs : Array Expr := #[]
+  let mut fresh := fresh
+  for h : k in [:withDeps.size] do
+    let (hyp, deps) := withDeps[k]
+    if deps.isEmpty then continue
+    let bound := fundepDetermined withDeps init k
+    let usesBound (e : Expr) : Bool := (Lean.collectFVars {} e).fvarIds.all bound.contains
+    let mut args := hyp.getAppArgs
+    for d in deps do
+      unless d.determinants.all fun i => (args[i]?.map usesBound).getD false do continue
+      for j in d.exact do
+        let some a := args[j]? | continue
+        unless usesBound a || (unbound && !a.isFVar) do continue
+        let ty ← withLCtx' lctx (inferType a)
+        let lvl ← withLCtx' lctx do
+          let s ← whnf (← inferType ty)
+          match s with
+          | .sort u => pure u
+          | _ => throwError "fundepRewrite: {ty} is not a type"
+        let name := lctx.getUnusedName (Name.mkSimple s!"fd_{k}_{j}")
+        let fv ← mkFreshFVarId
+        lctx := lctx.mkLocalDecl fv name ty
+        args := args.set! j (.fvar fv)
+        eqs := eqs.push (mkApp3 (mkConst ``Eq [lvl]) ty a (mkApp2 (mkConst ``id [lvl]) ty (.fvar fv)))
+        fresh := fresh ++ [(name, ty)]
+    out := out.set! k (mkAppN hyp.getAppFn args)
+  return (out ++ eqs, fresh, lctx)
+
 def getScheduleForInductiveRelationConstructor
   (inductiveName : Name) (ctorName : Name) (inputNames : List Name)
   (deriveSort : DeriveSort) (outputNameTypeOption : Option (List (Name × Expr × Nat))) (unknownsArray : Array Unknown) (localCtx : LocalContext) (recFnName : Name := defaultRecFnName deriveSort)
@@ -484,6 +559,15 @@ def getScheduleForInductiveRelationConstructor
     -- `freshNamesAndTypes` is a list containing the names & types of the fresh variables produced during this procedure.
     let (updatedHypotheses, updatedConclusion, freshNamesAndTypes, updatedLocalCtx) ←
       linearizeAndFlatten hypotheses conclusion outputIndices (← getLCtx)
+    -- `specimen.fundep`: a premise's dependent arguments, where its determinants are inputs, become
+    -- fresh outputs checked against the originals (`fundepRewrite`).
+    let (updatedHypotheses, freshNamesAndTypes, updatedLocalCtx) ←
+      -- Every producing sort, and checkers: an enumerator or checker types the determined premise
+      -- and reads the dependent argument off it, rather than enumerating it and checking.
+      if deriveSort != .Theorem && specimen.fundep.get (← getOptions) then
+        withLCtx' updatedLocalCtx <| fundepRewrite updatedHypotheses updatedConclusion outputIndices
+          freshNamesAndTypes
+      else pure (updatedHypotheses, freshNamesAndTypes, updatedLocalCtx)
     -- Enter the updated `LocalContext` containing the fresh variable that was created when rewriting the conclusion
     withLCtx' updatedLocalCtx (do
       let hypothesisExprs := (← monadLift (updatedHypotheses.toList.mapM (exprToHypothesisExpr ctorName))).toArray
@@ -941,6 +1025,12 @@ private structure TreeCtx where
   compile : PoolRule → TermElabM (TSyntax `term)
   trunc : PoolRule → TermElabM (Option Truncation)
   combinator : Ident
+  /-- `specimen.fundep`: a rule's branch with its weight taken as the rule's (`numRecCalls` of the
+      full rule), the weight also returned. -/
+  armCompiler : Option (PoolRule → Nat → TermElabM (TSyntax `term × TSyntax `term)) := none
+  /-- `specimen.fundep`: the steps compiled with `fundepK` as what runs after them. -/
+  stepCompiler : Option (List ScheduleStep → TermElabM (TSyntax `term)) := none
+  targetInductive : Name := .anonymous
 
 /-- Rule `i` with its steps and conclusion replaced by the leaf-specialized `st` and `os`. -/
 private def TreeCtx.leafRule (cx : TreeCtx) (i : Nat) (st : List ScheduleStep) (os : List ConstructorExpr) :
@@ -1064,6 +1154,108 @@ private def trieBranch (rules : Array PoolRule) (i : Nat) : Name :=
   if (rules.toList.filter fun r => short r.ctor == s).length > 1 then Name.mkSimple s!"branch_{s}_{i}"
   else Name.mkSimple s!"branch_{s}"
 
+/-- The placeholder `TreeCtx.stepCompiler` leaves for what runs after the steps. -/
+private def fundepK : Name := `__fundepK
+
+/-- A rule's first `SuchThat` step, the matches and checks before it, and the steps after, with the
+    step's outputs renamed `__fd{level}_0, __fd{level}_1, …` there and in the conclusion. -/
+private def fundepSplitSteps (level : Nat) (steps : List ScheduleStep) (sort : ScheduleSort) :
+    Option (List ScheduleStep × ScheduleStep × List ScheduleStep × ScheduleSort) :=
+  let pre := steps.takeWhile fun | .Match .. | .Check .. => true | _ => false
+  match steps.drop pre.length with
+  | .SuchThat vs src ps :: rest =>
+    let σl : List (Name × Name) := vs.zipIdx.map fun ((v, _), i) => (v, Name.mkSimple s!"__fd{level}_{i}")
+    let σ (n : Name) : Name := (σl.lookup n).getD n
+    let sort := match sort with
+      | .ProducerSchedule p os => .ProducerSchedule p (os.map (Specimen.DeriveTotal.renCE σ))
+      | o => o
+    some (pre, Specimen.DeriveTotal.renStep σ (.SuchThat vs src ps),
+      rest.map (Specimen.DeriveTotal.renStep σ), sort)
+  | _ => none
+
+/-- A rule's leading `Match`/`Check` steps and first call, with the call's outputs renamed
+    (`__fd…`) so that rules naming them differently compare equal, and the steps after. -/
+private def fundepSplit (r : PoolRule) :
+    Option (List ScheduleStep × ScheduleStep × List ScheduleStep × ScheduleSort) :=
+  fundepSplitSteps 0 r.steps r.sort
+
+/-- Replaces the identifier `n` in `stx` by `t`. -/
+private def replaceIdent (stx : Syntax) (n : Name) (t : Syntax) : Syntax :=
+  stx.replaceM (m := Id) fun s => if s.isIdent && s.getId == n then some t else none
+
+/-- The arms after a shared call, each a rule with the steps it has left, grouped again by their next
+    leading checks and call (`fundepSplitSteps` at `level`): a group of two or more runs those once
+    and chooses among its arms' remaining steps the same way; an arm alone is compiled as the rule's
+    tail. Each arm keeps its rule's weight (`numRecCalls` of the whole rule), a group the sum. -/
+private partial def fundepArms (cx : TreeCtx) (level : Nat)
+    (arms : List (PoolRule × List ScheduleStep × ScheduleSort)) :
+    TermElabM (Array (TSyntax `term × TSyntax `term)) := do
+  let some compileArm := cx.armCompiler | throwError "fundepArms: no arm compiler"
+  let some compileSteps := cx.stepCompiler | throwError "fundepArms: no step compiler"
+  let mut keys : Array (Option (List ScheduleStep × ScheduleStep)) := #[]
+  let mut groups : Array (List (PoolRule × List ScheduleStep × ScheduleSort ×
+      Option (List ScheduleStep × ScheduleStep × List ScheduleStep × ScheduleSort))) := #[]
+  for (r, rest, sort) in arms do
+    let sp := fundepSplitSteps level rest sort
+    let key := sp.map fun (pre, st, _, _) => (pre, st)
+    match key with
+    | some k =>
+      match keys.findIdx? (· == some k) with
+      | some gi => groups := groups.modify gi (· ++ [(r, rest, sort, sp)])
+      | none => keys := keys.push key; groups := groups.push [(r, rest, sort, sp)]
+    | none => keys := keys.push none; groups := groups.push [(r, rest, sort, sp)]
+  let mut out : Array (TSyntax `term × TSyntax `term) := #[]
+  for g in groups do
+    if g.length ≥ 2 then
+      let some (_, _, _, some (pre, st, _, _)) := g.head? | continue
+      let sub ← fundepArms cx (level + 1) (g.filterMap fun (r, _, _, sp) =>
+        sp.map fun (_, _, rest', sort') => (r, rest', sort'))
+      let inner ← `($(cx.combinator) $(← producerListTerm cx.deriveSort (sub.map (·.2))))
+      let body ← compileSteps (pre ++ [st])
+      let body : TSyntax `term := ⟨replaceIdent body fundepK inner⟩
+      let mut w : TSyntax `term := sub[0]!.1
+      for x in sub[1:] do w ← `(($w) + ($(x.1)))
+      out := out.push (w, ← guardIf cx.deriveSort (pre ++ [st]) (← weightedBranch w body))
+    else
+      let some (r, rest, sort, _) := g.head? | continue
+      let n := Schedules.countSizeConsumingCalls cx.targetInductive r.steps
+      let (w, t) ← compileArm { r with steps := rest, sort } n
+      out := out.push (w, ← guardIf cx.deriveSort rest t)
+  return out
+
+/-- `specimen.fundep`: one branch for rules that start with the same call (`fundepSplit`). It runs
+    the call once, then chooses among the rules' remaining steps by their weights, sharing again
+    the steps they still have in common (`fundepArms`); its weight is the sum of theirs. -/
+private def fundepBranch (cx : TreeCtx) (g : List (PoolRule × List ScheduleStep × ScheduleStep ×
+    List ScheduleStep × ScheduleSort)) : TermElabM (TSyntax `term) := do
+  let some compileSteps := cx.stepCompiler | throwError "fundepBranch: no step compiler"
+  let some (_, pre, st, _, _) := g.head? | throwError "fundepBranch: empty group"
+  let sub ← fundepArms cx 1 (g.map fun (r, _, _, rest, sort) => (r, rest, sort))
+  let inner ← `($(cx.combinator) $(← producerListTerm cx.deriveSort (sub.map (·.2))))
+  let body ← compileSteps (pre ++ [st])
+  let body : TSyntax `term := ⟨replaceIdent body fundepK inner⟩
+  let mut w : TSyntax `term := sub[0]!.1
+  for x in sub[1:] do w ← `(($w) + ($(x.1)))
+  guardIf cx.deriveSort (pre ++ [st]) (← weightedBranch w body)
+
+/-- `specimen.fundep`: the rules grouped by their first call (`fundepSplit`), in order of first
+    appearance. A rule with no such call, or whose call no other shares, is alone. -/
+private def fundepGroups (rs : Array (Nat × PoolRule)) :
+    List (List (Nat × PoolRule × Option (List ScheduleStep × ScheduleStep × List ScheduleStep × ScheduleSort))) :=
+  Id.run do
+    let mut keys : Array (Option (List ScheduleStep × ScheduleStep)) := #[]
+    let mut groups : Array (List (Nat × PoolRule × Option _)) := #[]
+    for (i, r) in rs do
+      let sp := fundepSplit r
+      let key := sp.map fun (pre, st, _, _) => (pre, st)
+      match key with
+      | some k =>
+        match keys.findIdx? (· == some k) with
+        | some gi => groups := groups.modify gi (· ++ [(i, r, sp)])
+        | none => keys := keys.push key; groups := groups.push [(i, r, sp)]
+      | none => keys := keys.push none; groups := groups.push [(i, r, sp)]
+    return groups.toList
+
 /-- A size pool's body from its rules' coverage trie (`PatternCoverage.coverPatterns`): a `match` at
     each split, on an input or on a field bound by an enclosing match, and at each leaf the sort's
     combinator over the rules covering it, compiled as in the flat list. A leaf omits only the rules
@@ -1075,6 +1267,7 @@ private partial def trieTerm (cx : TreeCtx) (base : Bool) (argNames : List Name)
   | .leaf leafPat ruleNames => do
     let mut out : Array (TSyntax `term) := #[]
     let mut tr : Array Truncation := #[]
+    let mut live : Array (Nat × PoolRule) := #[]
     for h : i in [:cx.rules.size] do
       let r0 := cx.rules[i]
       unless ruleNames.contains r0.ctor do continue
@@ -1083,8 +1276,16 @@ private partial def trieTerm (cx : TreeCtx) (base : Bool) (argNames : List Name)
       let r := cx.leafRule i st os
       if base && r.isRec then
         if let some t ← cx.trunc r then tr := tr.push t
+      else live := live.push (i, r)
+    let groups := if cx.armCompiler.isSome && !base then fundepGroups live
+      else live.toList.map fun (i, r) => [(i, r, none)]
+    for g in groups do
+      if g.length ≥ 2 then
+        out := out.push (← fundepBranch cx (g.filterMap fun (_, r, sp) => sp.map fun (a, b, c, d) => (r, a, b, c, d)))
+        continue
+      let some (i, r, _) := g.head? | continue
       -- A rule several leaves share unchanged is bound once, above the trie (`trieBodies`).
-      else if shared.contains i then out := out.push (← guardIf cx.deriveSort r.steps (mkIdent (trieBranch cx.rules i)))
+      if shared.contains i then out := out.push (← guardIf cx.deriveSort r.steps (mkIdent (trieBranch cx.rules i)))
       else out := out.push (← guardIf cx.deriveSort r.steps (← cx.compile r))
     let ex ← if ← dispatching cx.deriveSort then extras.mapM fun x => `(some $x) else pure extras
     let pool := out ++ (← truncationPool cx.deriveSort tr) ++ ex
@@ -1193,7 +1394,9 @@ private def trieBodies (rules : Array PoolRule) (deriveSort : DeriveSort) (rel :
     (outputIndices : List Nat) (argNames : List Name)
     (compile : PoolRule → TermElabM (TSyntax `term))
     (trunc : PoolRule → TermElabM (Option Truncation))
-    (failsafe? : Option (TSyntax `term)) :
+    (failsafe? : Option (TSyntax `term))
+    (armCompiler : Option (PoolRule → Nat → TermElabM (TSyntax `term × TSyntax `term)) := none)
+    (stepCompiler : Option (List ScheduleStep → TermElabM (TSyntax `term)) := none) :
     TermElabM (Option (TSyntax `term × TSyntax `term)) := do
   unless specimen.matchTrees.get (← getOptions) do return none
   let indInfo ← getConstInfoInduct rel
@@ -1216,7 +1419,9 @@ private def trieBodies (rules : Array PoolRule) (deriveSort : DeriveSort) (rel :
   if trieEntries tree > 8 * rules.size then return none
   -- The fields to name: those the trie splits on, and those the stripped rules refer to.
   let used := paths ++ trieNeeds (← getEnv) argNames rules tree
-  let cx : TreeCtx := { deriveSort, rules, compile, trunc, combinator := ← producerCombinator deriveSort }
+  let combinator ← producerCombinator deriveSort
+  let cx : TreeCtx := { deriveSort, rules, compile, trunc, combinator, armCompiler, stepCompiler,
+                        targetInductive := rel }
   let extras := match failsafe? with | some f => #[f] | none => #[]
   -- Rules several leaves share are bound once above the match (`let branch_… := …`); a producer's
   -- only under Basalt, where its branches live in the worker's monad.
@@ -1455,7 +1660,10 @@ private def compileWeightedProducer
     (weightFnIdent : Ident) (modifierIdent : Option Ident)
     (ctorName : Name) (outputIndices : List Nat)
     (badness : Float) (isRecursive : Bool)
-    (freshSize' numBaseLit numRecLit : TSyntax `term) : TermElabM (TSyntax `term) := do
+    (freshSize' numBaseLit numRecLit : TSyntax `term)
+    (inInductivePool : Bool := false)
+    (numRecCallsOverride : Option Nat := none)
+    (weightSink : Option (IO.Ref (Array (TSyntax `term))) := none) : TermElabM (TSyntax `term) := do
   let (subProducer, _) ← StateT.run (s := #[]) (do
     let mexp ← MExp.scheduleToMExp schedule (.MId `size) (.MId `initSize) outputType
       (fuelPrimeName := fuelPrimeName) (sizePrimeName := sizePrimeName) (targetInductive := targetInductive)
@@ -1466,7 +1674,8 @@ private def compileWeightedProducer
   let ctorNameLit := Lean.quote ctorName
   let outputIndicesLit := Lean.quote outputIndices
   -- Number of size-consuming (recursive / same-inductive) calls in this schedule.
-  let numRecCallsLit := Syntax.mkNumLit (toString (Schedules.countSizeConsumingCalls targetInductive schedule.1))
+  let numRecCallsLit := Syntax.mkNumLit (toString (numRecCallsOverride.getD
+    (Schedules.countSizeConsumingCalls targetInductive schedule.1)))
   let deriveSortLit ← match deriveSort with
     | .Generator => `(Schedules.DeriveSort.Generator)
     | .Enumerator => `(Schedules.DeriveSort.Enumerator)
@@ -1474,12 +1683,16 @@ private def compileWeightedProducer
     | .Theorem => `(Schedules.DeriveSort.Theorem)
   match deriveSort with
   | .Generator =>
-    let (isRecLit, sizeArg) ←
-      if isRecursive then pure ((← `(true)), freshSize') else pure ((← `(false)), (← `(0)))
+    -- A base rule's copy in the size-0 pool is weighed at size 0 (`size'` is not bound there); its
+    -- copy in the inductive pool at the pool's size, like the recursive rules beside it. The two fold
+    -- to the same literal when the weight ignores the size of base rules, as the built-in ones do.
+    let isRecLit ← if isRecursive then `(true) else `(false)
+    let sizeArg ← if isRecursive || inInductivePool then pure freshSize' else `(0)
     let args : Array (TSyntax `term) :=
       #[ctorNameLit, outputIndicesLit, deriveSortLit, badnessLit, isRecLit, sizeArg,
          numBaseLit, numRecLit, numRecCallsLit]
     let finalWeight ← foldedWeight weightFnIdent modifierIdent args sizePrimeName
+    if let some r := weightSink then r.modify (·.push finalWeight)
     weightedBranch finalWeight subProducer
   | .Enumerator => enumeratorBranch subProducer
   | .Checker | .Theorem => `(fun (_ : Unit) => $subProducer)
@@ -1616,6 +1829,33 @@ private partial def synthExternalConstraints (indName : Name) (args : List Const
             buildSynth (idx + 1) (.app t fv) (fvars.push fv) instIdx
     try buildSynth 0 (.const indName indLevels) #[] 0
     catch _ => pure #[]
+
+/-- The output argument positions of `key` that some rule of `scheds` fills with a value built from a
+    free draw. Tracking each position separately means that a call to another relation taints only the outputs at the positions its mode invents.
+    A mode not derived yet, or served by an existing instance, is taken to invent nothing. -/
+def schedulesInventedOutputIdxs (memo : Std.HashMap SpecKey MemoEntry) (key : SpecKey)
+    (scheds : List (Name × Schedule)) : List Nat :=
+  let perSched := scheds.map fun (_, (steps, sort)) =>
+    let outs := match sort with | .ProducerSchedule _ conc => conc | _ => []
+    let invented := steps.foldl (init := ({} : Std.HashSet Name)) fun acc st => match st with
+      | .Unconstrained n _ _ => acc.insert n
+      | .Match _ n p => if acc.contains n then (MExp.patternVars p).foldl (·.insert ·) acc else acc
+      | .SuchThat vs (.NonRec (rel, args)) ps =>
+        if rel == key.inductiveName then acc else
+        let outIdxs := vs.filterMap fun (n, _) =>
+          args.findIdx? fun a => match a with | .Unknown v => v == n | _ => false
+        let ds := match ps with | .Generator => DeriveSort.Generator | .Enumerator => .Enumerator
+        let bad := match memo[({ inductiveName := rel, outputIndices := outIdxs, deriveSort := ds } : SpecKey)]? with
+          | some (.done d) => d.inventedOutputIdxs
+          | _ => []
+        vs.foldl (fun a (n, _) =>
+          match args.findIdx? (fun x => match x with | .Unknown v => v == n | _ => false) with
+          | some i => if bad.contains i then a.insert n else a
+          | none => a) acc
+      | _ => acc
+    (outs.zip key.outputIndices).filterMap fun (o, i) =>
+      if (varsInConstructorExpr o).any invented.contains then some i else none
+  (perSched.flatten).eraseDups
 
 /-- A spec's type-class requirements: each class paired with the argument position of the type
     parameter it constrains. -/
@@ -1860,6 +2100,8 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
     let freshFuelPrimeName := `fuel'
     let freshSizePrimeName := `size'
     let mut nonRecursiveProducers : Array (TSyntax `term) := #[]
+    -- The same rules, weighed for the inductive pool.
+    let mut nonRecursiveInductive : Array (TSyntax `term) := #[]
     let mut recursiveProducers : Array (TSyntax `term) := #[]
     let mut truncationProducers : Array Truncation := #[]
     let freshSize' := Lean.mkIdent freshSizePrimeName
@@ -1916,7 +2158,17 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
         if let some t ← truncationBranch key.deriveSort rewrittenSteps outputType freshFuelPrimeName
             key.inductiveName then
           truncationProducers := truncationProducers.push t
-      else nonRecursiveProducers := nonRecursiveProducers.push term
+      else
+        nonRecursiveProducers := nonRecursiveProducers.push term
+        -- Only a generator's weights see the size.
+        if key.deriveSort != .Generator then
+          nonRecursiveInductive := nonRecursiveInductive.push term
+          continue
+        let termInd ← compileWeightedProducer (rewrittenSteps, sort) outputType key.deriveSort
+          freshFuelPrimeName freshSizePrimeName key.inductiveName
+          weightFnIdent modifierIdent ctorName key.outputIndices (lookupCtorBadness ctorName) false freshSize'
+          numBaseLit numRecLit (inInductivePool := true)
+        nonRecursiveInductive := nonRecursiveInductive.push (← guardIf key.deriveSort rewrittenSteps termInd)
     for (ctorName, schedule) in recScheds do
       let (steps, sort) := schedule
       let term ← compileWeightedProducer (rewriteSchedule steps, sort) outputType key.deriveSort
@@ -1949,7 +2201,7 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
       else
         pure nonRecursiveProducers
     let baseProducers ← producerListTerm key.deriveSort baseProducersWithFailsafe
-    let allProducers := nonRecursiveProducers ++ recursiveProducers
+    let allProducers := nonRecursiveInductive ++ recursiveProducers
     let inductiveProducers ← producerListTerm key.deriveSort allProducers
     -- `specimen.matchTrees`: the same rules, in the flat lists' order, compiled as match tries.
     let poolRules : Array PoolRule := Id.run do
@@ -1970,6 +2222,8 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
         if Lean.Option.get (← getOptions) specimen.emitBasalt then pure none
         else pure (some (← `($failFn $(mkIdent ``Gen.outOfFuelError))))
       | .Generator => pure none
+    let fundepOn := key.deriveSort == .Generator && specimen.fundep.get (← getOptions) &&
+      specimen.fundepShare.get (← getOptions) && Lean.Option.get (← getOptions) specimen.emitBasalt
     let bodies? ← trieBodies poolRules key.deriveSort key.inductiveName key.outputIndices
       ((List.range (indSched.argNames.length)).map fun i => indSched.argNames.getD i (Name.mkSimple s!"arg_{i}"))
       (fun r => compileWeightedProducer (r.steps, r.sort) outputType key.deriveSort
@@ -1978,6 +2232,23 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
         numBaseLit numRecLit)
       (fun r => truncationBranch key.deriveSort r.steps outputType freshFuelPrimeName key.inductiveName)
       failsafe?
+      (armCompiler := if fundepOn then some fun r n => do
+          let sink ← IO.mkRef #[]
+          let t ← compileWeightedProducer (r.steps, r.sort) outputType key.deriveSort
+            freshFuelPrimeName freshSizePrimeName key.inductiveName
+            weightFnIdent modifierIdent r.ctor key.outputIndices (lookupCtorBadness r.ctor) r.isRec freshSize'
+            numBaseLit numRecLit (inInductivePool := true) (numRecCallsOverride := some n) (weightSink := some sink)
+          let some w := (← sink.get)[0]? | throwError "fundep: no weight for {r.ctor}"
+          return (w, t)
+        else none)
+      (stepCompiler := if fundepOn then some fun steps => do
+          let (t, _) ← StateT.run (s := #[]) (do
+            let m ← steps.foldrM (fun st acc => MExp.scheduleStepToMExp st (.MId `initSize) acc outputType
+              freshFuelPrimeName (.MId freshSizePrimeName) key.inductiveName
+              (gen := key.deriveSort == .Generator)) (.MId fundepK)
+            MExp.mexpToTSyntax m key.deriveSort)
+          return t
+        else none)
     let argNames := (List.range allFVars.size).map (fun i => indSched.argNames.getD i (Name.mkSimple s!"arg_{i}"))
     let freshArgIdents : TSyntaxArray `term := argNames.toArray.map (fun n => Lean.mkIdent n)
     let freshenedOutputNames := outputIndicesNonSort.filterMap (fun i => argNames[i]?)
@@ -2148,6 +2419,7 @@ def instanceExistsFor (key : SpecKey) (plausible : Bool := false) : TermElabM Bo
 partial def deriveBestInductiveSchedule (key : SpecKey)
     (memo : IO.Ref (Std.HashMap SpecKey MemoEntry))
     (scheduleRewriter : List ScheduleStep → List ScheduleStep := id)
+    (reuse : Option (InductiveSchedule × List Name) := none)
     (refresh : Bool := false) : TermElabM Score := do
   -- 1. Check memo
   let current ← memo.get
@@ -2203,7 +2475,8 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
 
   -- 3. Insert inProgress placeholder (cycle detection)
   memo.modify (·.insert key (.inProgress previousProps))
-  inventionReads.modify (·.erase key)
+  -- (what the schedules kept by `reuse` read still counts)
+  if reuse.isNone then inventionReads.modify (·.erase key)
   withMemoProvenance key do
   let startTime ← IO.monoNanosNow
 
@@ -2224,8 +2497,18 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
       let argTypes ← argFVars.mapM (inferType ·)
       let mut localCtx ← getLCtx
       let mut freshUnknowns := #[]
-      for argName in argNames do
-        let freshArgName := localCtx.getUnusedName argName
+      -- Reusing schedules: name the arguments as they were named, if those names are free here.
+      let lctx0 := localCtx
+      let prevNames? : Option (List Name) := reuse.bind fun (s, _) =>
+        if s.argNames.length == argNames.length &&
+            s.argNames.all (fun n => (lctx0.findFromUserName? n).isNone) &&
+            (lctx0.findFromUserName? s.recFnName).isNone &&
+            !s.argNames.contains s.recFnName && s.argNames.eraseDups.length == s.argNames.length
+        then some s.argNames else none
+      for argName in argNames, i in [:argNames.length] do
+        let freshArgName := match prevNames? with
+          | some ns => ns.getD i (localCtx.getUnusedName argName)
+          | none => localCtx.getUnusedName argName
         localCtx := localCtx.renameUserName argName freshArgName
         freshUnknowns := freshUnknowns.push freshArgName
 
@@ -2233,7 +2516,13 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
         (fun n => key.outputIndices.all (fun idx => freshUnknowns.getD idx `_ != n))
       let freshenedOutputNamesTypesIndices : List (Name × Expr × Nat) :=
         key.outputIndices.map (fun idx => (freshUnknowns.getD idx `x, argTypes.getD idx (mkSort .zero), idx))
-      let freshRecFnName := localCtx.getUnusedName `aux_arb
+      let freshRecFnName := match reuse, prevNames? with
+        | some (s, _), some _ => s.recFnName
+        | _, _ => localCtx.getUnusedName `aux_arb
+      -- `reuse := (s, cs)`: keep `s`'s schedules for constructors outside `cs`, if named alike.
+      let kept : Option InductiveSchedule := reuse.bind fun (s, _) =>
+        if s.argNames == freshUnknowns.toList && s.recFnName == freshRecFnName then some s else none
+      let redo : List Name := (reuse.map (·.2)).getD []
 
       let mut base : List (Name × Schedule) := []
       let mut rec_ : List (Name × Schedule) := []
@@ -2243,6 +2532,16 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
       let mut dropped : Array MessageData := #[]
 
       for ctorName in indInfo.ctors do
+        if let some s := kept then
+          unless redo.contains ctorName do
+            let keptSched? := (s.baseSchedules.lookup ctorName).map (false, ·) <|>
+              (s.recSchedules.lookup ctorName).map (true, ·)
+            if let (some (isRecK, schedule), some st) := (keptSched?, s.ctorStats.find? (·.1 == ctorName)) then
+              ctorStats := ctorStats ++ [st]
+              for dep in collectNonRecDeps schedule.1 do
+                if !deps.contains dep then deps := deps.push dep
+              if isRecK then rec_ := rec_ ++ [(ctorName, schedule)] else base := base ++ [(ctorName, schedule)]
+              continue
         try
           let ctorStart ← IO.monoNanosNow
           let currentMemo ← memo.get
@@ -2308,6 +2607,7 @@ partial def deriveBestInductiveSchedule (key : SpecKey)
       derivationTimeUs := elapsed
       ctorStats := ctorStats
       props := previousProps
+      inventedOutputIdxs := schedulesInventedOutputIdxs (← memo.get) key (base ++ rec_)
     }
     memo.modify (·.insert key (.done indSched))
     -- Provisional in a cycle, where a mode used may not be done; `settleModes` corrects it.
@@ -3266,6 +3566,30 @@ def emitSpecComponents
       let gens ← gens.filterM fun (w, _, _) => return !(← getEnv).contains (w ++ `complete)
       unless gens.isEmpty do hook gens
 
+/-- For `SPECIMEN_EXPLAIN_INF`: why the finiteness of mode `k` is false — the first step whose
+    value is false, with the finiteness of the modes it uses, or the mode-level reason. -/
+private def explainInfinite (m : Std.HashMap SpecKey MemoEntry) (k : SpecKey) : MetaM MessageData := do
+  let dep := Specimen.finiteness.read m
+  match m[k]? with
+  | some (MemoEntry.done s) =>
+    let mut out : Array MessageData := #[]
+    for (c, (steps, sort)) in s.baseSchedules ++ s.recSchedules do
+      for st in steps do
+        let v ← Specimen.finiteness.sched
+          (fun k' => if k' == k then pure ⟨true⟩ else dep k') ([st], sort)
+        unless v.finite do
+          let ds ← (Specimen.ModeProperty.stepDeps st).mapM fun d => do
+            return m!"{d.inductiveName}{d.outputIndices}/{repr d.deriveSort}={(← dep d).finite}"
+          out := out.push m!"<{c}: {toString (repr st) |>.take 160} uses {ds}>"
+    if let some (.inductInfo iv) := (← getEnv).find? s.key.inductiveName then
+      let scheduled := (s.baseSchedules ++ s.recSchedules).map (·.1)
+      for c in iv.ctors do unless scheduled.contains c do out := out.push m!"<unscheduled {c}>"
+    let st := Specimen.SizeChange.selfTerminates (← getEnv) s (← Specimen.typeArgNames s)
+    out := out.push m!"<selfTerminates={st}>"
+    return MessageData.joinSep out.toList " "
+  | some (MemoEntry.failed _) => return m!"failed"
+  | _ => return m!"no entry"
+
 /-- Under `specimen.emitTotal`, computes the finiteness (`Specimen.finiteness`) of every derived
     checker and enumerator mode (and generator mode, under `specimen.preferTotal`) as a greatest
     fixpoint, starting from all finite.
@@ -3289,6 +3613,7 @@ private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (
   -- Reset to finite: a value stored when a derivation finished may have read modes that finished
   -- later, so a mode found infinite then may have had a finite alternative.
   for k in pending do Specimen.finiteness.store memo k ⟨true⟩
+  Specimen.knownInfinite.set {}
   let mut rederived : Nat := 0
   -- Infinite modes whose schedules use a mode found infinite since; re-derived once the finite
   -- modes settle (an infinite mode's choice changes no other mode's value).
@@ -3300,16 +3625,41 @@ private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (
     for k in pending do
       let m ← memo.get
       let wasFinite := finiteIn m k
+      let mut reuse : Option (InductiveSchedule × List Name) := none
       if wasFinite then
         let v ← liftTermElabM <| Specimen.finiteness.ofEntry (Specimen.finiteness.read m) k m[k]?
         if v.finite then continue
-      let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (refresh := true)
+        -- Only the constructors whose schedules read unbounded need choosing again; the mode-level
+        -- refinements (a constructor unscheduled, no self-termination) need all of them.
+        if let some (MemoEntry.done s) := m[k]? then
+          let dep := Specimen.finiteness.read m
+          let mut bad : List Name := []
+          for (c, schedule) in s.baseSchedules ++ s.recSchedules do
+            let v ← liftTermElabM <|
+              Specimen.finiteness.sched (fun k' => if k' == k then pure ⟨true⟩ else dep k') schedule
+            unless v.finite do bad := c :: bad
+          unless bad.isEmpty do reuse := some (s, bad)
+      let tR ← IO.monoMsNow
+      let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo (reuse := reuse) (refresh := true)
+      timerLog s!"  fixpoint round {round} rederive {k.inductiveName}{k.outputIndices} {repr k.deriveSort} (was finite {wasFinite}, redo {(reuse.map (·.2.length))}): {(← IO.monoMsNow) - tR} ms"
       rederived := rederived + 1
       let m ← memo.get
       -- Read again: the search stored a value computed with its own entry unknown.
       let v ← liftTermElabM <| Specimen.finiteness.ofEntry (Specimen.finiteness.read m) k m[k]?
       Specimen.finiteness.store memo k v
       if wasFinite && !v.finite then found := k :: found
+      -- No schedule makes it finite, so choose again without `unbounded`, which only pays off for
+      -- a mode that can be finite.
+      if k.deriveSort == .Generator && !v.finite && !(← Specimen.knownInfinite.get).contains k then
+        Specimen.knownInfinite.modify (·.insert k)
+        memo.modify (·.erase k)
+        let tR ← IO.monoMsNow
+        let _ ← liftTermElabM <| deriveBestInductiveSchedule k memo
+        timerLog s!"  fixpoint round {round} rederive-known-infinite {k.inductiveName}{k.outputIndices}: {(← IO.monoMsNow) - tR} ms"
+        rederived := rederived + 1
+        let v ← liftTermElabM <| Specimen.finiteness.ofEntry (Specimen.finiteness.read (← memo.get)) k (← memo.get)[k]?
+        Specimen.finiteness.store memo k v
+        if v.finite then Specimen.knownInfinite.modify (·.erase k)
     let m ← memo.get
     -- Modes that use one just found infinite, and modes a re-derivation brought in: the finite ones
     -- are checked next round, the infinite ones become stale.
@@ -3340,6 +3690,13 @@ private def finitenessFixpoint (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (
   unless converged do
     logWarning m!"specimen.emitTotal: the finiteness fixpoint did not converge in 64 rounds, so some \
       modes may lack a total worker they could have"
+  -- `SPECIMEN_EXPLAIN_INF=<pattern>`: say why each matching mode was found infinite
+  if let some pat := (← IO.getEnv "SPECIMEN_EXPLAIN_INF") then
+    let m ← memo.get
+    for (k, e) in m.toList do
+      if isTotalKey k e && !(finiteIn m k) && ((toString k.inductiveName).splitOn pat).length > 1 then
+        logInfo m!"[explain-inf] {k.inductiveName}{k.outputIndices}/{repr k.deriveSort}: {← liftTermElabM <| explainInfinite m k}"
+  Specimen.knownInfinite.set {}
 
 /-- Settle the properties of derived modes the scorer reads, and the schedules chosen by them: the
     finiteness of each mode under `specimen.emitTotal` (`finitenessFixpoint`), and whether it invents its
@@ -3376,6 +3733,8 @@ def settleModes (memo : IO.Ref (Std.HashMap SpecKey MemoEntry)) (roots : List Sp
 @[command_elab mutual_deriver]
 def elabDeriveMutual : CommandElab := fun stx => do
   (resetDerivationCaches : IO Unit)
+  -- not left on by a derivation that threw
+  (Specimen.totalInstanceCache.set none : IO Unit)
   -- Floors are for the size split, and derived for Basalt generators: without either there are none.
   if Lean.Option.get (← getOptions) specimen.deriveFloors then
     unless Lean.Option.get (← getOptions) specimen.sizeSplit do
@@ -3428,11 +3787,14 @@ def elabDeriveMutual : CommandElab := fun stx => do
         specMeta := specMeta.push (indName, outIdxs, globalName, deriveSort)
 
       -- Auto-derive: recursively discover and derive all transitive dependencies
+      Specimen.rootModes.set (specMeta.toList.map fun (n, outs, _, _) => (n, outs))
       -- Step 2: Derive schedules (auto-derive discovers transitive deps, or manual mode)
       let autoDerive := Lean.Option.get (← getOptions) specimen.autoDeriveDeps
       if autoDerive then
         let memo ← IO.mkRef ({} : Std.HashMap SpecKey MemoEntry)
         let tStart ← IO.monoMsNow
+        -- The search adds no declaration, so the instances in scope hold still through it.
+        (Specimen.totalInstanceCache.set (some {}) : IO Unit)
         -- Recursively derive schedules for all user specs (populates memo with all deps)
         for (indName, outIdxs, _, ds) in specMeta do
           let key : SpecKey := { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds }
@@ -3462,6 +3824,7 @@ def elabDeriveMutual : CommandElab := fun stx => do
         let roots := specMeta.toList.map fun (indName, outIdxs, _, ds) =>
           { inductiveName := indName, outputIndices := outIdxs, deriveSort := ds : SpecKey }
         settleModes memo roots
+        (Specimen.totalInstanceCache.set none : IO Unit)
         let tSearch ← IO.monoMsNow
         if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
           logInfo m!"⏱ finiteness fixpoint (ms): {tSearch - tFix0}, search before it {tFix0 - tStart}"
