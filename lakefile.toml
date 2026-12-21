@@ -15,10 +15,11 @@ roots = ["SpecimenTest", "SpecimenTest.Proofs"]
 # The suite of relations derived with every law proved: each module on its own, never joined (the
 # same relations recur, in variants).
 globs = ["SpecimenTest", "SpecimenTest.Proofs", "SpecimenTest.Correctness.Suite.+"]
-# To build the whole test library against Basalt, uncomment. It has to be library-wide, since a module
-# compiled with the flag off cannot serve one compiled with it on, and `weak.` is required for the modules
-# that never import the option. See Docs/Specimen-Basalt-port.md.
-# leanOptions = { weak.specimen.emitBasalt = true }
+# To build the whole test library against Basalt, add `weak.specimen.emitBasalt = true` below.
+# The option must match across modules. See Docs/Specimen-Basalt-port.md.
+# The suite tests the single-relation commands (`derive_generator` and the others) on purpose, and each says
+# it is deprecated: `SpecimenTest/DeprecatedCommandsTest.lean` pins the warning; the rest do not repeat it.
+leanOptions = { weak.specimen.warnDeprecated = false }
 
 [[lean_lib]]
 name = "Specimen"

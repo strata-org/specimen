@@ -30,8 +30,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Turn specimen.emitBasalt on library-wide
         run: |
-          sed -i 's/^# leanOptions = { weak.specimen.emitBasalt = true }/leanOptions = { weak.specimen.emitBasalt = true }/' lakefile.toml
-          grep -q '^leanOptions = { weak.specimen.emitBasalt = true }' lakefile.toml
+          sed -i 's/^leanOptions = { weak.specimen.warnDeprecated = false }$/leanOptions = { weak.specimen.warnDeprecated = false, weak.specimen.emitBasalt = true }/' lakefile.toml
+          grep -q '^leanOptions = { weak.specimen.warnDeprecated = false, weak.specimen.emitBasalt = true }$' lakefile.toml
       - uses: leanprover/lean-action@v1
         with:
           lint: "false"
