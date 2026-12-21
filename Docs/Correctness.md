@@ -199,8 +199,9 @@ counts `0`. Only generators get floors, not enumerators or checkers, which divid
 tried in turn: the refined floor (it reads a rule's leading equations and depends only on the inputs that
 matter), the plain one, and `0`, which comes with a warning. A relation with a type parameter gets no
 floor, also with a warning, and its split runs with floor `0`. Under `specimen.emitSound` each floor is
-proved a lower bound, `W.floorSound`; without it the floors are not proved. `specimen.deriveFloors`
-without `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps` is an error.
+proved a lower bound, `W.floorSound`; without it the floors are not proved. Setting `specimen.deriveFloors`
+explicitly, without `specimen.sizeSplit`, `specimen.emitBasalt` or `specimen.autoDeriveDeps`, is an error (the
+default, which is on, is not).
 `specimen.splitFloors` gives a floor by hand for a relation and takes precedence.
 
 ## Budgets, and why completeness is conditional
