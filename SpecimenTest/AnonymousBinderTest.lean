@@ -17,6 +17,8 @@ extraction. Each is tested here.
 namespace AnonymousBinderTest
 
 set_option specimen.testSeed 20261216
+-- the `specimen` tactic runs on the Plausible path
+set_option specimen.emitBasalt false
 
 /-! ## The `specimen` tactic reads `∀ (_ : Nat), …` -/
 
