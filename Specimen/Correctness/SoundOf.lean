@@ -229,6 +229,27 @@ elab_rules : tactic | `(tactic| ctor_leaf) => withMainContext do
   let saved ← saveState
   try ctorLeafCore true
   catch ex =>
+    -- A match tree splits a function-valued output on the patterns of another rule (`orShort`'s `[]`, a
+    -- `(k, v) :: t`), leaving the equation `pattern = f …` (`specimen.fundep`'s shared leaves): the
+    -- goal's pattern rewritten to the function's value, so that the rule that outputs it applies.
+    let eqHyps ← withMainContext do
+      let goalTy ← instantiateMVars (← (← getMainGoal).getType)
+      let mut out : Array FVarId := #[]
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let some (_, l, r) := (← instantiateMVars d.type).eq? | continue
+        if l.isFVar || r.isFVar then continue
+        if (goalTy.find? (· == l)).isSome then out := out.push d.fvarId
+      pure out
+    for h in eqHyps do
+      saved.restore
+      try
+        let hs ← withMainContext do Term.exprToSyntax (mkFVar h)
+        evalTactic (← `(tactic| rw [$hs:term]))
+        ctorLeafCore true
+        return
+      catch _ => pure ()
+    saved.restore
     -- A match tree joins rules that differ only in an enumeration's value (`flatT`, `flatF`): split
     -- the goal's enumeration-typed variables, so that each case is one constructor's.
     let enums ← withMainContext do
