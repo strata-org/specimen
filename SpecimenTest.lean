@@ -197,6 +197,8 @@ import SpecimenTest.BasaltNotImportedTest
 import SpecimenTest.BasaltDependencyLookupTest
 -- Constraint propagation for polymorphic dependencies (issue #38)
 import SpecimenTest.PolymorphicDepConstraints
+-- a premise a total program answers consumes no size: no slot of the split, and drawn at size 0
+import SpecimenTest.SizeFreeTotalsTest
 -- a derived generator draws the same at `Sampler` as at `BasaltSampler`
 import SpecimenTest.SamplerAgreementTest
 -- an anonymous parameter is a variable, in the deriver, the `specimen` tactic and the interpreter

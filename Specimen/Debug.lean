@@ -115,6 +115,11 @@ register_option specimen.reportRejections : Bool := {
 
 /-- When true, `derive_mutual` compiles each spec's code in a task of its own, in parallel; the code
     and the order it is emitted in are as without it. -/
+register_option specimen.parallelRecCases : Bool := {
+  defValue := true
+  descr := "prove a total block's (←) cases (`mprByRec`) in parallel tasks"
+}
+
 register_option specimen.parallelCodegen : Bool := {
   defValue := false
   descr := "compile derived specs' code in parallel tasks"
@@ -216,6 +221,36 @@ register_option specimen.emitTotal : Bool := {
 register_option specimen.preferTotal : Bool := {
   defValue := true
   descr := "draw a generator's premises that have total producers from them (TotalFor.run), not from their sized generators"
+}
+
+register_option specimen.fundep : Bool := {
+  defValue := false
+  descr := "use the `[specimen_fundep]` lemmas: a generator types a premise's determined argument (an output) and matches it, and the rules of a trie leaf that start with the same such call share it"
+}
+
+register_option specimen.totalOnce : Bool := {
+  defValue := false
+  descr := "in a total enumerator, mark a search whose outputs a declared `specimen_fundep` determines from its inputs as `Specimen.Total.once`, so a committing monad takes only its first solution"
+}
+
+register_option specimen.totalDedup : Bool := {
+  defValue := false
+  descr := "in a total enumerator, read a `specimen.totalOnce` search's values each once (`Specimen.Total.onceD`), so repeated derivations of one value are explored once; its outputs need `DecidableEq`"
+}
+
+register_option specimen.totalShare : Bool := {
+  defValue := false
+  descr := "in a total worker, run a search that several rules start with (up to its outputs' names) once, the rules' remaining steps under it"
+}
+
+register_option specimen.fundepShare : Bool := {
+  defValue := true
+  descr := "under `specimen.fundep`, join the rules of a trie leaf that start with the same call into one branch (off: only the premise rewrite)"
+}
+
+register_option specimen.fundepUnbound : Bool := {
+  defValue := false
+  descr := "under `specimen.fundep`, also rewrite a dependent argument that has variables no input binds (they are then read off the call's output, not drawn first and checked)"
 }
 
 register_option specimen.matchTrees : Bool := {

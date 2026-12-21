@@ -568,6 +568,10 @@ structure InductiveSchedule where
   score : Score
   /-- True if this spec already has an instance in the environment (no need to compile) -/
   alreadyExists : Bool := false
+  /-- The argument positions (among the spec's output indices) some rule fills with a value built
+      from a free draw: drawn unconstrained, matched out of such a value, or taken from such a
+      position of another relation's mode.  -/
+  inventedOutputIdxs : List Nat := []
   /-- Time taken to derive the full spec (in microseconds, includes dep derivation) -/
   derivationTimeUs : Nat := 0
   /-- Per-constructor stats: (name, time in μs, schedules considered, score) -/

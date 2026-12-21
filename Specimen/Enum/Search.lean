@@ -184,7 +184,8 @@ def branches (gs : List (Nat × (Unit → Search α))) : Search α :=
   ⟨fun k => Verdict.any ((gs.filter (·.1 != 0)).map fun p _ => (p.2 ()).1 k),
     fun _ _ h => Verdict.any_map_mono fun p => (p.2 ()).2 _ _ h⟩
 
-instance : Backtrack Search := ⟨branches⟩
+instance : Backtrack Search where
+  backtrack := branches
 
 instance : Pick Search := ⟨fun gs _ => branches gs⟩
 
