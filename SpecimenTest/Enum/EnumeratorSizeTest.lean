@@ -6,6 +6,9 @@ import Specimen.DeriveChecker
 
 /-! Tests for enumerator fuel/size behavior across `DecOpt` and constrained enumerators. -/
 
+-- The test reads the `EnumSizedSuchThat` instance, which is derived with Basalt emission off.
+set_option specimen.emitBasalt false
+
 inductive onetrue : Nat → Prop where
 | bad1 : False → onetrue n
 | bad2 : False → onetrue n

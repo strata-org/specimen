@@ -197,6 +197,8 @@ import SpecimenTest.BasaltNotImportedTest
 import SpecimenTest.BasaltDependencyLookupTest
 -- Constraint propagation for polymorphic dependencies (issue #38)
 import SpecimenTest.PolymorphicDepConstraints
+-- the single-relation derive commands are deprecated wrappers of `derive_mutual`
+import SpecimenTest.DeprecatedCommandsTest
 -- a premise a total program answers consumes no size: no slot of the split, and drawn at size 0
 import SpecimenTest.SizeFreeTotalsTest
 -- a derived generator draws the same at `Sampler` as at `BasaltSampler`

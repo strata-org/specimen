@@ -12,6 +12,9 @@ import Plausible.DeriveShrinkable
 
 /-! Tests that use derived generators and checkers to find bugs in the buggy arithmetic compiler. -/
 
+-- The test reads the `EnumSizedSuchThat` instance, which is derived with Basalt emission off.
+set_option specimen.emitBasalt false
+
 open Plausible
 open Plausible.Arbitrary
 
