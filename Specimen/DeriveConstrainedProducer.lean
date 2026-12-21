@@ -1887,13 +1887,23 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
       match indSched.ctorStats.find? (fun (n, _, _, _) => n == ctorName) with
       | some (_, _, _, s) => bundle.scoreBadness s
       | none => 0.0
-    let numBaseMutual := indSched.baseSchedules.filter (fun (_, (steps, _)) =>
+    -- A rule whose every call to the relation goes to a total program (`stepConsumesSize`) consumes no
+    -- size, so it is weighed and drawn as a base rule.
+    let mut sizeFreeRecs : Array Name := #[]
+    for (ctorName, (steps, _)) in indSched.recSchedules do
+      unless ← (rewriteSchedule steps).anyM
+          (MExp.stepConsumesSize key.inductiveName · (key.deriveSort == .Generator)) do
+        sizeFreeRecs := sizeFreeRecs.push ctorName
+    let baseScheds := indSched.baseSchedules ++
+      indSched.recSchedules.filter (sizeFreeRecs.contains ·.1)
+    let recScheds := indSched.recSchedules.filter (!sizeFreeRecs.contains ·.1)
+    let numBaseMutual := baseScheds.filter (fun (_, (steps, _)) =>
       scheduleUsesMutualCall (rewriteSchedule steps))
-    let numBase := indSched.baseSchedules.length - numBaseMutual.length
-    let numRec := indSched.recSchedules.length + numBaseMutual.length
+    let numBase := baseScheds.length - numBaseMutual.length
+    let numRec := recScheds.length + numBaseMutual.length
     let numBaseLit := Syntax.mkNumLit (toString numBase)
     let numRecLit := Syntax.mkNumLit (toString numRec)
-    for (ctorName, schedule) in indSched.baseSchedules do
+    for (ctorName, schedule) in baseScheds do
       let (steps, sort) := schedule
       let rewrittenSteps := rewriteSchedule steps
       let isRec := scheduleUsesMutualCall rewrittenSteps
@@ -1907,7 +1917,7 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
             key.inductiveName then
           truncationProducers := truncationProducers.push t
       else nonRecursiveProducers := nonRecursiveProducers.push term
-    for (ctorName, schedule) in indSched.recSchedules do
+    for (ctorName, schedule) in recScheds do
       let (steps, sort) := schedule
       let term ← compileWeightedProducer (rewriteSchedule steps, sort) outputType key.deriveSort
         freshFuelPrimeName freshSizePrimeName key.inductiveName
@@ -1945,11 +1955,11 @@ def compileInductiveSchedule (indSched : InductiveSchedule)
     let poolRules : Array PoolRule := Id.run do
       let mut nonRec := #[]
       let mut recs := #[]
-      for (ctorName, (steps, sort)) in indSched.baseSchedules do
+      for (ctorName, (steps, sort)) in baseScheds do
         let st := rewriteSchedule steps
         if scheduleUsesMutualCall st then recs := recs.push { ctor := ctorName, steps := st, sort, isRec := true }
         else nonRec := nonRec.push { ctor := ctorName, steps := st, sort, isRec := false }
-      for (ctorName, (steps, sort)) in indSched.recSchedules do
+      for (ctorName, (steps, sort)) in recScheds do
         recs := recs.push { ctor := ctorName, steps := rewriteSchedule steps, sort, isRec := true }
       return nonRec ++ recs
     let failsafe? ← do

@@ -53,11 +53,11 @@ def searchWith [Monad G] [RandomChoice G] [Max ε] :
 /-- The search over labelled failures. -/
 instance instExceptTOptionT [Monad G] [RandomChoice G] [Max ε] :
     Backtrack (ExceptT ε (OptionT G)) :=
-  ⟨fun gs => ExceptT.mk (searchWith gs.length gs none)⟩
+  { backtrack := fun gs => ExceptT.mk (searchWith gs.length gs none) }
 
 /-- The union, labelled failures being entries like any other. -/
 instance instExceptTFinite : Backtrack (ExceptT ε Finite) :=
-  ⟨fun gs => ExceptT.mk (Backtrack.backtrack (gs.map fun p => (p.1, fun u => (p.2 u).run)))⟩
+  { backtrack := fun gs => ExceptT.mk (Backtrack.backtrack (gs.map fun p => (p.1, fun u => (p.2 u).run))) }
 
 end Backtrack
 
