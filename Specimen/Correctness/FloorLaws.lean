@@ -60,10 +60,13 @@ variable. -/
 def subtermsOutsideBinders (p : Expr → Bool) (t : Expr) : Array Expr := Id.run do
   let mut out : Array Expr := #[]
   let mut todo : List Expr := [t]
+  -- Each distinct subterm once: a derived body shares its subterms heavily.
+  let mut seen : Std.HashSet Expr := {}
   while !todo.isEmpty do
     let e := todo.head!
     todo := todo.tail!
-    if e.hasLooseBVars then continue
+    if e.hasLooseBVars || seen.contains e then continue
+    seen := seen.insert e
     if p e then out := out.push e
     match e with
     | .app f a => todo := f :: a :: todo
@@ -95,17 +98,21 @@ def alignFloorAtoms : TacticM Unit := withMainContext do
     if d.isImplementationDetail then continue
     let t ← instantiateMVars d.type
     unless ← isProp t do continue
-    let t' ← Meta.transform t (pre := fun e => do
-      unless isFloor e do return .continue
+    -- Only the applications outside binders can be one of `tgts`; a hypothesis with none (an induction
+    -- hypothesis, say, which is all binders) is left alone, unwalked.
+    let mut repl : Array (Expr × Expr) := #[]
+    for e in subtermsOutsideBinders isFloor t do
+      if tgts.contains e then continue
       for tg in tgts do
-        if e == tg then return .continue
         if e.getAppFn == tg.getAppFn then
-          if ← withNewMCtxDepth (isDefEq e tg) then return .done tg
-      return .continue)
+          if ← withNewMCtxDepth (isDefEq e tg) then
+            repl := repl.push (e, tg)
+            break
+    if repl.isEmpty then continue
+    let t' := t.replace fun x => (repl.find? (·.1 == x)).map (·.2)
     -- A copy at the end of the context: the goal's form may mention what was introduced after `d`.
-    if t' != t then
-      let (_, g') ← (← g.assert (← mkFreshUserName `haligned) t' (mkFVar d.fvarId)).intro1
-      g := g'
+    let (_, g') ← (← g.assert (← mkFreshUserName `haligned) t' (mkFVar d.fvarId)).intro1
+    g := g'
   replaceMainGoal [g]
 
 /-- A proof of `prop` (a relation or its negation) by a `@[specimen_check]` law, whose premise comes
@@ -167,6 +174,9 @@ where
     let rest ← mkFreshExprMVar (← mkAppM ``LE.le #[cty.getArg! 3, tgt.getArg! 3])
     g.assign (← mkAppM ``Nat.le_trans #[pf, rest])
     replaceMainGoal [rest.mvarId!]
+    -- the certificate's floors may be at an input in another form than the hypotheses' (a callee's
+    -- floor at inputs matched apart and built back): one quantity, which `omega` would read as two
+    alignFloorAtoms
     evalTactic (← `(tactic| omega))
     return (← getUnsolvedGoals).isEmpty
 
@@ -239,6 +249,30 @@ def guardProof? (c : Expr) : TacticM (Option Term) := do
   -- a guard decided by a hand-written checker's test (`(c.any …) = false`): by its law
   for prop in [c, mkNot c] do
     if let some pf ← byCheckLawProof prop then return some (← Term.exprToSyntax pf)
+  -- a guard a derived checker accepted (`decOpt P n = .ok true`, the branch's hypothesis): by the
+  -- checker's soundness, its instance read as the worker it runs
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    unless t.isAppOfArity ``Eq 3 do continue
+    let lhs := t.getArg! 1
+    unless lhs.isAppOf ``DecOpt.decOpt && lhs.getAppNumArgs ≥ 3 do continue
+    let s ← saveState
+    unless ← isDefEq (lhs.getArg! 0) c do s.restore; continue
+    let w ← whnfR lhs
+    let some wN := w.getAppFn.constName? | s.restore; continue
+    let law := wN ++ `checkSound
+    unless (← getEnv).contains law do s.restore; continue
+    let lc ← mkConstWithFreshMVarLevels law
+    let (xs, _, body) ← forallMetaTelescopeReducing (← inferType lc)
+    if xs.isEmpty then s.restore; continue
+    let hyp := xs.back!
+    if ← isDefEq (← inferType hyp) (← mkEq w (t.getArg! 2)) then
+      hyp.mvarId!.assign d.toExpr
+      if ← isDefEq body c then
+        let pf ← instantiateMVars (mkAppN lc xs)
+        unless pf.hasMVar do return some (← Term.exprToSyntax pf)
+    s.restore
   return none
 
 /-- A leaf of a floor's lower bound, `W.floor ins ≤ n`: some rule that applies costs at most `n`, given
@@ -354,7 +388,14 @@ elab "floor_close_core" : tactic => withMainContext do
           if d.isImplementationDetail then continue
           if (← instantiateMVars d.type).isForall then continue
           out := out ++ s!"{d.userName} : {← Meta.ppExpr d.type}\n"
-        return out ++ s!"⊢ {← Meta.ppExpr (← g.getType)}"
+        out := out ++ s!"⊢ {← Meta.ppExpr (← g.getType)}"
+        -- the rules of the floor that cost something: the rest are `none`
+        let tgt ← whnfR (← instantiateMVars (← g.getType))
+        if tgt.isAppOfArity ``LE.le 4 && (tgt.getArg! 2).isAppOfArity ``minFloor 1 then
+          if let some (_, elems) := (tgt.getArg! 2).appArg!.listLit? then
+            for e in elems do
+              unless e.isAppOfArity ``Option.none 1 do out := out ++ s!"\n  rule: {← Meta.ppExpr e}"
+        return out
       timerLog s!"  floor_close FAILED:\n{shown.take 6000}"
       throw e
   replaceMainGoal r
@@ -377,6 +418,16 @@ elab "floor_close" : tactic => withMainContext do
         unless lctx.contains x do return
         if (← r.get).contains x then return
         if ← isEnumType (← inferType d) then r.modify (·.push x)
+      -- and the inputs of a small non-recursive inductive type with fields (`Qualified`: `optional`
+      -- or `required`), which the floor's rules' patterns take apart: each constructor's case reduces
+      -- the matches, which show only once the floor is unfolded
+      Meta.forEachExpr (← instantiateMVars (← g.getType)) fun d => do
+        let .fvar x := d | return
+        unless lctx.contains x do return
+        if (← r.get).contains x then return
+        if let some (.inductInfo iv) := (← whnfR (← inferType d)).getAppFn.constName?.bind ((← getEnv).find? ·) then
+          if iv.numIndices == 0 && !iv.isRec && iv.ctors.length ≥ 2 && iv.ctors.length ≤ 4 then
+            r.modify (·.push x)
       r.get
     if enums.isEmpty then throw ex
     for g in ← casesEach g enums do

@@ -3,6 +3,7 @@ import Specimen.Schedules
 import Specimen.Debug
 import Specimen.ModeProperty
 import Specimen.FloorCert
+import Specimen.DeriveTotal
 
 /-!
 # Deriving a relation's floors
@@ -171,6 +172,8 @@ private structure LeftOut where
   concl : List ConstructorExpr
   cost : Nat
   calls : List (List ConstructorExpr)
+  /-- the calls' floors are combined by `max`, not summed (`floorCmd`) -/
+  byMax : Bool := false
 
 /-- The theorem `floor_cert` proves for a rule left out: at the rule's conclusion the floor is at most
     its cost plus the floor at each of its calls. Elaborated synchronously, so that a certificate that
@@ -178,9 +181,16 @@ private structure LeftOut where
 private def certCmd (floorId certId : Ident) (r : LeftOut) : TermElabM (TSyntax `command) := do
   let lhs ← r.concl.toArray.mapM ceTerm
   let mut rhs : TSyntax `term ← `($(Syntax.mkNumLit (toString r.cost)))
+  let mut fs : Array (TSyntax `term) := #[]
   for args in r.calls do
     let as ← args.toArray.mapM ceTerm
-    rhs ← `($rhs + $floorId $as*)
+    fs := fs.push (← `($floorId $as*))
+  if r.byMax && fs.size ≥ 2 then
+    let mut m := fs[0]!
+    for f in fs[1:] do m ← `(max $m $f)
+    rhs ← `($rhs + $m)
+  else
+    for f in fs do rhs ← `($rhs + $f)
   let vs := ((r.concl ++ r.calls.flatten).flatMap ctorExprVars).eraseDups.toArray.map mkIdent
   -- `∀ {}, …` does not parse: with no variables the statement is bare
   if vs.isEmpty then
@@ -209,12 +219,30 @@ def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
   let binders := rel.toArray.filterMap fun j => allBinders[j]?
   let mut costs : Array (TSyntax `term) := #[]
   let mut leftOut : Array LeftOut := #[]
+  -- Under `specimen.fundep` rules that start with the same call share it (`fundepSplitSteps`), and it
+  -- runs at the whole size, not a part of the split: of such a rule's calls, each takes at most the
+  -- size, so the floor takes the greatest of theirs, not the sum. Rules are taken to share when
+  -- another rule has the same first call (and the same leading matches and checks).
+  let share : Bool := key.deriveSort == .Generator && specimen.fundep.get (← getOptions) &&
+    specimen.fundepShare.get (← getOptions) && specimen.emitBasalt.get (← getOptions)
+  let leadKey (steps : List ScheduleStep) : Option (List ScheduleStep × ScheduleStep) :=
+    let pre := steps.takeWhile fun | .Match .. | .Check .. => true | _ => false
+    match steps.drop pre.length with
+    | .SuchThat vs src ps :: _ =>
+      let σl : List (Name × Name) := vs.zipIdx.map fun ((v, _), i) => (v, Name.mkSimple s!"__fd0_{i}")
+      some (pre, Specimen.DeriveTotal.renStep (fun n => (σl.lookup n).getD n) (.SuchThat vs src ps))
+    | _ => none
+  let leadKeys := rules.map leadKey
   for steps in rules do
+    let byMax := share && match leadKey steps with
+      | some k => (leadKeys.filter (· == some k)).length ≥ 2
+      | none => false
     let (ls, bound, smaller) := readLeads refined inputs steps known
-    -- The calls the generator's split sizes: a call a total program answers takes no size, and a rule
+    -- The calls the generator's split sizes: a call a total producer answers takes no size, and a rule
     -- with only such calls is drawn as a base rule, so it costs nothing at the floor either.
+    let gen := key.deriveSort == .Generator
     let sized ← steps.foldlM (init := 0) fun acc st => do
-      let free ← MExp.totalCallStep key.inductiveName (key.deriveSort == .Generator) st
+      let free ← MExp.totalCallStep key.inductiveName gen st
       return if !free && countSizeConsumingCalls key.inductiveName [st] == 1 then acc + 1 else acc
     let callOk (args : List ConstructorExpr) : Bool :=
       let relArgs := rel.filterMap fun j => args[j]?
@@ -229,9 +257,10 @@ def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
         if let .mtch _ x p := l then
           concl := concl.map (substCE x (patToCE p))
           calls := calls.map (·.map (substCE x (patToCE p)))
-      leftOut := leftOut.push { concl, cost := if sized > 0 then 1 else 0, calls }
+      leftOut := leftOut.push { concl, cost := if sized > 0 then 1 else 0, calls, byMax }
       continue
     let mut cost : TSyntax `term ← if sized > 0 then `(1) else `(0)
+    let mut callFloors : Array (TSyntax `term) := #[]
     for args in recCalls steps do
       -- Only a call on smaller inputs counts: its relevant arguments bound by the rule's inputs, one
       -- of them inside a pattern. The floor is then a recursion on the inputs, and a call at the
@@ -246,7 +275,13 @@ def floorCmd (indSched : InductiveSchedule) (w : Name) (inputs : List Name)
         let a := args.getD j (.Unknown inputs[j]!)
         let (stx, _) ← (mexpToTSyntax (constructorExprToMExp .allExplicit a) .Generator).run #[]
         argStx := argStx.push stx
-      cost ← `($cost + $floorId $argStx*)
+      callFloors := callFloors.push (← `($floorId $argStx*))
+    if byMax && callFloors.size ≥ 2 then
+      let mut m := callFloors[0]!
+      for f in callFloors[1:] do m ← `(max $m $f)
+      cost ← `($cost + $m)
+    else
+      for f in callFloors do cost ← `($cost + $f)
     let mut body : TSyntax `term ← `(some $cost)
     for l in ls.reverse do
       match l with

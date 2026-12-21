@@ -184,7 +184,7 @@ def proveCheckSoundParallel (items : Array (Name × Name)) (facts : Array Term)
           unfold_gen_instances [$factsGen,*]
           walk [$factsGen,*]
           all_goals ((try check_hyps [$factsGen,*]); ctor_leaf)))
-      | none => `(tactic| (intros; check_hyps [$factsAll,*] unfolding [$ckIds,*] <;> ctor_leaf)))
+      | none => `(tactic| (intros; timed "cs.check_hyps" (check_hyps [$factsAll,*] unfolding [$ckIds,*]) <;> timed "cs.ctor_leaf" ctor_leaf)))
   liftTermElabM <| splitBlock block [] stmts `checkSound
     (ws.map fun (_, _, e?) => if e?.isSome then `sound else `checkSound)
   return true
