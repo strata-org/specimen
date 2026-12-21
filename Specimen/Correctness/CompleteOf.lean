@@ -1119,14 +1119,6 @@ def auditWorkers (ws : Array Name) (what : String) (complete : Bool) : CommandEl
     if !b && !clean.contains c then modifyEnv (specimenAuditedExt.addEntry · c)
   logInfo m!"{what}: {laws.size} laws, each depending only on the standard axioms"
 
-/-- The recorded components an imported file has not proved complete already: a file that proves a
-derivation may import one that proved it, or part of it, and a law is declared once. -/
-def pendingComponents : CommandElabM (List Nat) := do
-  let env ← getEnv
-  let blocks := specimenDeferredExt.getState env
-  return (List.range blocks.size).filter fun k =>
-    (blocks[k]!).any fun (w, _, _) => !env.contains (w ++ `complete)
-
 /-- The enumerators' searches of these components, but for those an imported file proved; an error if one
 does not close. -/
 def proveSearches (ks : List Nat) : CommandElabM Unit := do
@@ -1136,6 +1128,15 @@ def proveSearches (ks : List Nat) : CommandElabM Unit := do
       isEnumWorker env w && !env.contains (w ++ `searchHits)
     unless enums.isEmpty do
       unless ← proveSearchHitsParallel enums do liftTermElabM <| proveSearchHits enums
+
+/-- The recorded components an imported file has not proved complete already: a file that proves a
+derivation drawing from another deferred one imports that one's proof, and the components of both are
+recorded in its environment. -/
+def pendingComponents : CommandElabM (List Nat) := do
+  let env ← getEnv
+  let blocks := specimenDeferredExt.getState env
+  return (List.range blocks.size).filter fun k =>
+    (blocks[k]!).any fun (w, _, _) => !env.contains (w ++ `complete)
 
 /-- The options these commands run under: searches proved by `#specimen_prove_all_but` alone, no
 part admitted, a slice's unproved parts left out. -/
@@ -1153,7 +1154,11 @@ def withRecordedScope (r : SplitRecord) (x : CommandElabM α) : CommandElabM α 
   -- as `open` does: the opened namespaces' scoped declarations (a `scoped derive_mutual`'s instances)
   for o in r.openDecls do
     if let .simple ns _ := o then activateScoped ns
-  try withScope (fun sc => { sc with opts := r.opts, currNamespace := r.ns, openDecls := r.openDecls }) x
+  -- the recorded options, and `reach_close`'s trace where `SPECIMEN_TRACE_REACH` asks for it (the
+  -- recorded scope would otherwise drop a `set_option` of the file running the command)
+  let opts := if (← IO.getEnv "SPECIMEN_TRACE_REACH").isSome then r.opts.setBool `trace.specimen.reach true
+    else r.opts
+  try withScope (fun sc => { sc with opts := opts, currNamespace := r.ns, openDecls := r.openDecls }) x
   finally modify fun s => { s with maxRecDepth := d }
 
 /-- `#specimen_prove_sound`: the soundness steps the derivation recorded, then the check of every
@@ -1245,7 +1250,10 @@ elab_rules : command
   | `(#specimen_prove_part $i of $n) => do
     let some r := specimenSplitExt.getState (← getEnv)
       | throwError "#specimen_prove_part: import the file that runs `#specimen_prove_setup`"
-    withRecordedScope r <| withProofOptions do
+    -- a slice's search is cut short (`specimen.reachSliceLimit`): what it does not close the assembly does
+    let lim := specimen.reachSliceLimit.get r.opts
+    withRecordedScope r <| withProofOptions <|
+        withScope (fun sc => { sc with opts := specimen.reachAttemptLimit.set sc.opts lim }) do
       let counts := specimenPartCountExt.getState (← getEnv)
       let mut off := 0
       for k in r.large do

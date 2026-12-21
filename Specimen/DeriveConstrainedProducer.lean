@@ -3313,6 +3313,9 @@ inductive SoundCall where
   | gens (gs : Array (Name × Name × List Nat))
   | search (ens : Array Name)
   | check (withEns : Array (Name × Name × List Nat)) (cks : Array (Name × Name))
+  /-- a component's generators' floors' lower bounds (`specimen.deriveFloors`), which need what
+      the earlier steps prove -/
+  | floors (gs : Array (Name × Name × List Nat))
   deriving Inhabited
 
 /-- The soundness steps `specimen.deferSound` recorded, in order. -/
@@ -3337,16 +3340,33 @@ def runSoundCall (c : SoundCall) (soundNames : Array Name) : CommandElabM Unit :
     let cks := cks.filter fun (n, _) => !env.contains (n ++ `checkSound)
     unless cks.isEmpty do
       if let some h ← specimenCheckSoundHook.get then h w cks soundNames
+  | .floors gs => if let some h ← specimenFloorHook.get then h gs
+
+/-- The workers a soundness step is about. -/
+def soundCallWorkers : SoundCall → Array Name
+  | .gens gs => gs.map (·.1)
+  | .search ens => ens
+  | .check w cks => w.map (·.1) ++ cks.map (·.1)
+  | .floors gs => gs.map (·.1)
 
 /-- The theorems a soundness step proves, those it did. -/
 def soundCallNames (c : SoundCall) (env : Environment) : Array Name :=
-  let ws : Array Name := match c with
-    | .gens gs => gs.map (·.1)
-    | .search ens => ens
-    | .check w cks => w.map (·.1) ++ cks.map (·.1)
+  let ws := soundCallWorkers c
   let cands := ws.foldl (fun acc w => acc ++ #[w ++ `sound, w ++ `checkSound, w ++ `searchFinds,
-    w ++ `searchSound]) #[]
+    w ++ `searchSound, w ++ `floorSound]) #[]
   cands.filter env.contains
+
+/-- The soundness steps some module replayed already (`#specimen_sound_replay`), by step kind and
+workers: a file that imports one replay and replays another derivation's steps runs only those. -/
+initialize specimenSoundReplayedExt : SimplePersistentEnvExtension String (Std.HashSet String) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := fun s e => s.insert e
+    addImportedFn := fun as => as.foldl (fun s a => a.foldl (fun s e => s.insert e) s) {} }
+
+/-- A soundness step's key for `specimenSoundReplayedExt`. -/
+def soundCallKey (c : SoundCall) : String :=
+  let kind := match c with | .gens .. => "gens" | .search .. => "search" | .check .. => "check" | .floors .. => "floors"
+  kind ++ ":" ++ ",".intercalate ((soundCallWorkers c).toList.map toString)
 
 /-- `#specimen_sound_replay`: the soundness steps an imported `derive_mutual` recorded
 (`specimen.deferSound`), run here in order. -/
@@ -3359,10 +3379,38 @@ elab_rules : command
     for (w, _) in Specimen.derivedWorkers (← getEnv) do
       for suffix in [`sound, `checkSound, `searchSound, `searchFinds] do
         if (← getEnv).contains (w ++ suffix) then soundNames := soundNames.push (w ++ suffix)
+    -- The steps imported replays ran: a step recorded twice (a search run again once the soundness it
+    -- reads is proved) runs both times here.
+    let done := specimenSoundReplayedExt.getState (← getEnv)
+    let floors := Lean.Option.get (← getOptions) specimen.replayFloors
     for c in calls do
+      let key := soundCallKey c
+      if done.contains key then continue
+      if !floors && c matches .floors .. then continue
+      let t0 ← IO.monoMsNow
       runSoundCall c soundNames
+      timerLog s!"sound {key.take 120}: {(← IO.monoMsNow) - t0} ms"
+      modifyEnv (specimenSoundReplayedExt.addEntry · key)
       for n in soundCallNames c (← getEnv) do
         unless soundNames.contains n do soundNames := soundNames.push n
+
+/-- `#specimen_prove_floors i of n`: every `n`-th of the floors' proofs the imported derivations
+recorded (`specimen.deferSound`), from the `i`-th, that no imported file proved: a soundness replay
+run with `specimen.replayFloors` off leaves them to files Lake checks in parallel. -/
+syntax "#specimen_prove_floors " num &" of " num : command
+
+elab_rules : command
+  | `(#specimen_prove_floors $i of $n) => do
+    let done := specimenSoundReplayedExt.getState (← getEnv)
+    let floors := (specimenSoundCallsExt.getState (← getEnv)).filter (· matches .floors ..)
+    let mut k := 0
+    for c in floors do
+      if k % n.getNat == i.getNat && !done.contains (soundCallKey c) then
+        let t0 ← IO.monoMsNow
+        runSoundCall c #[]
+        modifyEnv (specimenSoundReplayedExt.addEntry · (soundCallKey c))
+        timerLog s!"floors {k}: {(← IO.monoMsNow) - t0} ms"
+      k := k + 1
 
 /-- Emit compiled SCC components: each multi-def component as a single `mutual … end`
     block, single defs directly, followed by their instances at the given visibility. -/
@@ -3558,7 +3606,9 @@ def emitSpecComponents
       if let some hook := hook? then
         unless gens.isEmpty do
           let t0 ← IO.monoNanosNow
-          hook gens
+          -- under `specimen.deferSound` the floors' proofs wait for the replay, like the soundness
+          -- they read
+          if deferSound then modifyEnv (specimenSoundCallsExt.addEntry · (.floors gens)) else hook gens
           if Lean.Option.get (← getOptions) specimen.reportPhaseTimers then
             let env ← getEnv
             let notProved := gens.filter fun (w, _, _) => !env.contains (w ++ `floorSound)

@@ -304,6 +304,16 @@ register_option specimen.reachExtended : Bool := {
     does not close, which pays nothing for the cases it does"
 }
 
+register_option specimen.reachAttemptLimit : Nat := {
+  defValue := 0
+  descr := "`reach_close` gives up (the goal fails, as any search that finds nothing) after this many choices; 0, no limit"
+}
+
+register_option specimen.reachSliceLimit : Nat := {
+  defValue := 0
+  descr := "`specimen.reachAttemptLimit` for the parts `#specimen_prove_part` proves, whose failure leaves a part to the assembly, which has the facts a later component proves: a search that fails for want of one does not run to its end. 0, no limit"
+}
+
 register_option specimen.reachSimpAll : Bool := {
   defValue := true
   descr := "`reach_close` tries `simp_all` last on a check's premise (costly; rarely what closes it)"
@@ -340,6 +350,12 @@ register_option specimen.admitFailedParts : Bool := {
     and a warning rather than an error, so that the file still compiles (`lean -o` writes no `.olean` \
     for a file with errors); the theorems that use it then depend on `sorryAx`, as they would anyway, and \
     later derivations assume the admitted instance: run `#specimen_audit` whenever this is on"
+}
+
+register_option specimen.replayFloors : Bool := {
+  defValue := true
+  descr := "in `#specimen_sound_replay`, also prove the floors' lower bounds; off, they are left to \
+    `#specimen_prove_floors i of n`, in files Lake checks in parallel"
 }
 
 register_option specimen.deferSound : Bool := {
@@ -574,7 +590,10 @@ def withDebugFlag [Monad m] [MonadOptions m] [MonadWithOptions m] [MonadLog m] [
 def timerLog (line : String) : IO Unit := do
   if let some path ← IO.getEnv "SPECIMEN_TIMER_LOG" then
     let h ← IO.FS.Handle.mk path .append
-    h.putStrLn line
+    -- `SPECIMEN_TIMER_STAMP`: each line's time (ms, monotonic), to lay a run's phases on a timeline
+    let now ← IO.monoMsNow
+    let stamp := if (← IO.getEnv "SPECIMEN_TIMER_STAMP").isSome then s!"@{now} " else ""
+    h.putStrLn (stamp ++ line)
     h.flush
 
 /-- Time and count of each labelled step of the proof in progress (`timeIn`, the `timed` tactic),
@@ -592,6 +611,7 @@ def timeIn [Monad m] [MonadLiftT IO m] [MonadFinally m] (label : String) (x : m 
   try x
   finally
     let dt := (← (IO.monoNanosNow : IO Nat)) - t0
+    if dt > 1000000000 then timerLog s!"    {label} took {dt / 1000000} ms"
     (tacticTimes.modify fun a =>
       match a.findIdx? (·.1 == label) with
       | some i => a.modify i fun (k, v, c) => (k, v + dt, c + 1)

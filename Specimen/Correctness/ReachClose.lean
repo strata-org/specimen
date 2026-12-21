@@ -82,7 +82,9 @@ macro_rules
         List.getD_cons_zero, List.getD_cons_succ] at *) <;>
       first
         | omega
-        | (have := Nat.div_mul_le_self ‹Nat› 2; omega)))
+        | (have := Nat.div_mul_le_self ‹Nat› 2; omega)
+        -- a weight that depends on the size (`if s ≤ 1 then 41 else 3`), case by case
+        | (split <;> omega)))
 
 private partial def headKind (ty : Expr) : MetaM String := do
   let ty ← whnfR (← instantiateMVars ty)
@@ -256,6 +258,11 @@ such a goal's proof depends on no other choice, so a failure stands for the whol
 the start of each `reach_close`. -/
 initialize closedFailures : IO.Ref (Std.HashMap UInt64 (Std.HashSet Expr)) ← IO.mkRef {}
 
+/-- The goal types (instantiated) that `splitProjMVars` found nothing to split in, by thread: a type
+that has not changed since has still nothing, so the search, which looks at every goal at every step,
+reads each type once. Cleared at the start of each `reach_close`. -/
+initialize noProjTypes : IO.Ref (Std.HashMap UInt64 (Std.HashSet Expr)) ← IO.mkRef {}
+
 
 /-- Attempts by the kind of goal they choose for (diagnostics, `SPECIMEN_REACH_STATS`). -/
 initialize kindCountsByTid : IO.Ref (Std.HashMap UInt64 (Std.HashMap String Nat)) ← IO.mkRef {}
@@ -351,11 +358,17 @@ def partNeeds? (ty : Expr) : Option (List Expr) :=
     by `(?a, ?b)`, since unification can solve `?a =?= t` but not `?x.1 =?= t`. -/
 def splitProjMVars (g : MVarId) : MetaM Unit := g.withContext do
   let ty ← instantiateMVars (← g.getType)
+  let tid ← IO.getTID
+  if ((← noProjTypes.get).getD tid {}).contains ty then return
   let r ← IO.mkRef (#[] : Array MVarId)
   Meta.forEachExpr ty fun e => do
     if e.isAppOfArity ``Prod.fst 3 || e.isAppOfArity ``Prod.snd 3 then
       if let .mvar m := e.appArg! then
         unless (← r.get).contains m do r.modify (·.push m)
+  -- No projection of a metavariable: nothing to split now, nor in this type later.
+  if (← r.get).isEmpty then
+    noProjTypes.modify fun m => m.insert tid ((m.getD tid {}).insert ty)
+    return
   for m in ← r.get do
     if ← m.isAssigned then continue
     unless (← m.getKind).isNatural do continue
@@ -424,6 +437,21 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
   let kinds ← active.mapM fun g => do
     let ty ← instantiateMVars (← g.getType)
     return (g, ← headKind ty, ty.hasExprMVar)
+  -- An equation set to wait for the choices, once the goals left are only bounds on the witnesses it
+  -- fixes (`0 < q.1`, `q` from `(if … then some (4, f) else none) = some q`): the calls it waited for
+  -- have been made, and `rfl` now closes it, fixing them.
+  let isCmp (g : MVarId) : MetaM Bool := do
+    let ty ← whnfR (← instantiateMVars (← g.getType))
+    return ty.isAppOf ``LT.lt || ty.isAppOf ``LE.le
+  if !waiting.isEmpty && active.length < gs.length &&
+      (← kinds.allM (fun (g, k, mv) => return k == "other" && mv && (← isCmp g))) then
+    for w in gs.filter (waiting.contains ·) do
+      let s ← saveState
+      try
+        w.refl
+        return ← reachSolveCore ctr headCache facts (gs.filter (· != w)) deferred (depth + 1)
+          (waiting.filter (· != w))
+      catch _ => s.restore
   -- Equations first, since they fix values; then decompositions; then calls; a bound waits until
   -- the choices have fixed it.
   -- A producer whose program mentions an output still to be produced waits for the calls that fix
@@ -447,7 +475,8 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
   if !hasMV && gs.length > 1 && kind != "other" then
     let gTy ← instantiateMVars (← g.getType)
     let tid ← IO.getTID
-    if ((← closedFailures.get).getD tid {}).contains gTy then return none
+    let noCache := (← IO.getEnv "SPECIMEN_NO_CLOSED_CACHE").isSome
+    if !noCache && ((← closedFailures.get).getD tid {}).contains gTy then return none
     match ← reachSolveCore ctr headCache facts [g] deferred (depth + 1) [] with
     | none =>
       closedFailures.modify fun m => m.insert tid ((m.getD tid {}).insert gTy)
@@ -477,6 +506,8 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
     (if reachStatsOn then bump "save_us" ((ts' - ts) / 1000) else pure () : IO Unit)
     (ctr.modify (· + 1) : IO Unit)
     (if reachStatsOn then bump kind (1) else pure () : IO Unit)
+    let limit := specimen.reachAttemptLimit.get (← getOptions)
+    if limit > 0 && (← ctr.get) > limit then return none
     -- a choice that runs out of its heartbeats (a budgeted `simp_all`, say) fails like any other:
     -- `try` would let the runtime exception through and fail the whole case
     tryCatchRuntimeEx (do
@@ -553,6 +584,9 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
         return some d
     if let some d ← firstOf [
         (do g.refl; pure []),
+        -- an equation the case has as a premise (`isCedarIdent a = true`, which a hand-written
+        -- generator's completeness asks for), once it has nothing left to choose
+        (do if hasMV then throwError "witnesses to choose" else g.assumption; pure []),
         (Lean.Elab.Tactic.run g (evalTactic (← `(tactic|
           simp only [Prod.mk.injEq, List.cons.injEq, reduceCtorEq] <;> (try constructor)))))] then
       return some d
@@ -621,6 +655,17 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
         | some (_, l, Expr.bvar 0) => unless l.hasLooseBVars do cands := cands.push (applyC ``reach_enum_eqLeft)
         | _ => pure ()
       | _ => pure ()
+    -- An instance's completeness law asks for its predicate at the value produced: where a hypothesis
+    -- of the case is that predicate, it fixes the value now (a witness still to choose, which a later
+    -- producer's program mentions and waits for).
+    let assumePreds (gs : List MVarId) : TacticM (List MVarId) := gs.filterM fun g' => do
+      if ← g'.isAssigned then return false
+      let ty ← instantiateMVars (← g'.getType)
+      unless ← isProp ty do return true
+      if ty.isAppOf ``LE.le || ty.isAppOf ``LT.lt then return true
+      let s ← saveState
+      try g'.assumption; return false
+      catch _ => s.restore; return true
     if head == ``BacktrackGenFor.gen then
       let dbg := (← (IO.getEnv "SPECIMEN_REACH_DEBUG" : IO _)).isSome
       -- an equation's producer, only for a predicate that is one: unifying another predicate with
@@ -648,6 +693,10 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
     -- another enumerator's, at its instance (`specimen.completeAllSorts`)
     if head == ``EnumFor.enum then
       cands := cands.push (applyC ``EnumForComplete.produces)
+      -- a value still to choose: fixed by a hypothesis of the predicate, if the search cannot
+      let produced := (← whnfR (← instantiateMVars (← g.getType))).appArg!
+      if (← instantiateMVars produced).isMVar && (← IO.getEnv "SPECIMEN_NO_ASSUME_PRED").isNone then
+        cands := cands.push (do assumePreds (← applyC ``EnumForComplete.produces))
     -- the facts' and hypotheses' conclusions, computed once for the whole search
     for h in facts do
       let c ← match (← headCache.get)[h]? with
@@ -681,11 +730,29 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
     let splitConj (gs : List MVarId) : TacticM (List MVarId) := gs.flatMapM fun g' => do
       let ty ← instantiateMVars (← g'.getType)
       unless (ty.find? (·.isAppOf ``DecOpt.andOptList)).isSome do return [g']
-      Lean.Elab.Tactic.run g' (evalTactic (← `(tactic| simp only [
+      -- (`try`: a conjunction under a binder, inside a nested search, is not one `simp` rewrites)
+      Lean.Elab.Tactic.run g' (evalTactic (← `(tactic| try simp only [
         Specimen.Correctness.andOptList_ok_true, List.mem_cons, List.mem_nil_iff, or_false,
         forall_eq_or_imp, forall_eq, and_true, imp_false, not_false_eq_true])))
+    -- A search's witness of a product type, as pairs of choices: a premise about its components
+    -- (`⟨x.1, x.2.1⟩ ↦ᵘⁱᵈ x.2.2 ∈ acts`) then unifies with the case's hypothesis component-wise.
+    let splitPairs (gs : List MVarId) : MetaM Unit := do
+      let rec splitPair (w : MVarId) : MetaM Unit := do
+        if ← w.isAssigned then return
+        let ty ← whnfR (← w.getType)
+        if ty.isAppOfArity ``Prod 2 then
+          let a ← mkFreshExprMVar ty.appFn!.appArg!
+          let b ← mkFreshExprMVar ty.appArg!
+          w.assign (← mkAppM ``Prod.mk #[a, b])
+          splitPair a.mvarId!; splitPair b.mvarId!
+      for g' in gs do
+        for m in ((← instantiateMVars (← g'.getType)).collectMVars {}).result do
+          unless ← isProp (← m.getType) do splitPair m
     if head == ``Specimen.CheckerSearch.search then
-      cands := cands.push (do splitConj (← applyC ``CheckerSearchComplete.ok))
+      cands := cands.push (do
+        let gs ← applyC ``CheckerSearchComplete.ok
+        splitPairs gs
+        splitConj gs)
     -- a search over the unconstrained values of a type: a value, chosen by the rest of the check
     if head == ``Specimen.CheckerSearchAll.search && specimen.reachExtended.get (← getOptions) then
       cands := cands.push (do splitConj (← applyC ``checkerSearchAll_ok))
@@ -942,8 +1009,12 @@ partial def reachSolveCore (ctr : IO.Ref Nat) (headCache : IO.Ref (Std.HashMap E
             unless ← isProp d.type do continue
             unless isNatArith (← instantiateMVars d.type) do drop := drop.push d.fvarId
           g.tryClearMany drop
-        let r ← timedT "c_othertac" <| Lean.Elab.Tactic.run g' (evalTactic (← `(tactic|
-          first | assumption | reach_bound)))
+        if (← IO.getEnv "SPECIMEN_REACH_FAILS").isSome then
+          timerLog s!"  ARITH {(← Meta.ppGoal g').pretty.take 3000}\n  ENDARITH"
+        -- without error recovery: a bound that does not close fails the choice, where recovery would
+        -- admit it and commit the search to a branch whose proof is `sorry`
+        let r ← timedT "c_othertac" <| Term.withoutErrToSorry <| Lean.Elab.Tactic.run g'
+          (Lean.Elab.Tactic.withoutRecover (evalTactic (← `(tactic| first | assumption | reach_bound))))
         unless r.isEmpty do throwError "open"
         return []
       -- a `match` on what the choices fixed (a projection of a tuple, a constructor): reduced, it goes
@@ -1089,6 +1160,8 @@ def closeDeferred (ds : List MVarId) : TacticM (List MVarId) := do
         unless isNatArith (← instantiateMVars d.type) do drop := drop.push d.fvarId
       g.tryClearMany drop
     if ← fastBound g then continue
+    if (← IO.getEnv "SPECIMEN_REACH_FAILS").isSome then
+      timerLog s!"  BOUND {(← Meta.ppGoal g).pretty.take 4000}\n  ENDBOUND"
     let r ← Lean.Elab.Tactic.run g (evalTactic (← `(tactic| reach_bound)))
     unless r.isEmpty do throwError "reach_close: a bound does not close{indentExpr (← g.getType)}"
   if reachStatsOn then
@@ -1348,7 +1421,7 @@ elab_rules : tactic
     if reachStatsOn then (do let tid ← IO.getTID; kindCountsByTid.modify (·.insert tid {}) : IO Unit)
     let ctr ← IO.mkRef 0
     let headCache ← IO.mkRef {}
-    (do let tid ← IO.getTID; closedFailures.modify (·.insert tid {}) : IO Unit)
+    (do let tid ← IO.getTID; closedFailures.modify (·.insert tid {}); noProjTypes.modify (·.insert tid {}) : IO Unit)
     -- A branch the case cannot be in, seen at once (a check's verdict against its premise, a
     -- constructor clash), before any choice is searched for it.
     let tc ← IO.monoNanosNow
@@ -1449,7 +1522,7 @@ elab_rules : tactic
             let ty ← whnfR (← inferType a)
             return if ty.isAppOf ``BacktrackGenFor then a.getAppFn.constName? else none
           insts := insts ++ ps.map toString
-        timerLog s!"  REACHFAIL in {(← Term.getDeclName?).getD `_} insts {insts}\n{((← Meta.ppGoal g).pretty).take 6000}\n  ENDFAIL"
+        timerLog s!"  REACHFAIL in {(← Term.getDeclName?).getD `_} insts {insts}\n{((← Meta.ppGoal g).pretty).take 60000}\n  ENDFAIL"
       -- the unconstrained draws in the goal whose type has no completeness instance: their values
       -- cannot be chosen, which is the likely cause
       let draws ← IO.mkRef (#[] : Array (Expr × Expr))
